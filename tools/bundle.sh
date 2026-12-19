@@ -28,8 +28,14 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Lasso.icns"
 
-# Ad-hoc signature: enough to run locally. Accessibility must be re-granted after each new build.
-codesign --force --deep --sign - --identifier app.echo.Lasso "$APP"
+# Signed with Lasso's own certificate when tools/ci-keychain.sh set it up: then every version is
+# the same app to macOS and keeps its Accessibility permission across updates. Otherwise ad-hoc,
+# which runs fine but needs the permission granted again after each new build.
+sign=(codesign --force --deep --sign "${LASSO_SIGN_IDENTITY:--}" --identifier app.lasso.Lasso)
+[ -n "${LASSO_SIGN_KEYCHAIN:-}" ] && sign+=(--keychain "$LASSO_SIGN_KEYCHAIN")
+"${sign[@]}" "$APP"
+codesign --verify --deep --strict "$APP"
+codesign -d -r- "$APP" 2>&1 | grep '^designated' || true
 ditto -c -k --keepParent "$APP" dist/Lasso.zip
 echo "Built $APP $VERSION"
 lipo -info "$APP/Contents/MacOS/Lasso"

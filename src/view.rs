@@ -1,6 +1,7 @@
 //! The panel UI: a black shelf that hangs from the top of the screen (the notch).
 //! Launcher mode is a list; clipboard mode is a horizontal strip of full-bleed cards grouped by day.
-//! The strip only builds the cards near the visible part, so a long history costs nothing extra.
+//! Dragging the shelf's bottom edge down turns the strip into a tall grid of every clip.
+//! Both only build the cards near the visible part, so a long history costs nothing extra.
 
 use crate::history::{self, Clip, History, Kind};
 use crate::icons::{self, Icon};
@@ -9,7 +10,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::font::Weight;
 use iced::widget::{Column, Row, Space, button, column, container, image, mouse_area, row, scrollable, stack, text, text_input};
-use iced::{Background, Border, Color, ContentFit, Element, Fill, Font, Padding, Size, gradient, window};
+use iced::{Background, Border, Color, ContentFit, Element, Fill, Font, Padding, Size, gradient, mouse, window};
 
 /// Inter, bundled: the closest open font to the macOS system font, in three weights.
 pub const FONT: Font = Font::with_name("Inter");
@@ -47,12 +48,60 @@ const SHELF_RADIUS: f32 = 26.0;
 /// Cards built beyond each edge of the visible strip, so fast scrolling never shows a gap.
 const OVERSCAN: f32 = 2.0;
 
-/// The shelf's body size per mode (without ears and the menu-bar inset).
+/// The clipboard shelf's height as a strip; pulled down past `COMPACT_H + EXPAND_AT` it's a grid.
+pub const COMPACT_H: f32 = 288.0;
+pub const EXPAND_AT: f32 = 60.0;
+/// Where a click on the bottom edge expands the shelf to, until it's dragged somewhere else.
+pub const TALL_H: f32 = 640.0;
+/// The grab edge at the bottom of the clipboard shelf.
+pub const GRAB_H: f32 = 16.0;
+/// Search bar + pills + grab edge: the shelf height that isn't cards.
+pub const CHROME_H: f32 = 54.0 + 40.0 + GRAB_H;
+/// The grid: columns, padding above the first day, and the day labels.
+pub const COLS: usize = 4;
+pub const GRID_TOP: f32 = 6.0;
+pub const LABEL_H: f32 = 16.0;
+pub const LABEL_GAP: f32 = 8.0;
+
+/// The shelf's body size per mode (without ears and the menu-bar inset). The clipboard
+/// shelf starts compact; [`Lasso::body`] has its dragged height.
 pub fn body_size(mode: Mode) -> Size {
     match mode {
         Mode::Launcher => Size::new(680.0, 432.0),
-        Mode::Clipboard => Size::new(880.0, 284.0),
+        Mode::Clipboard => Size::new(880.0, COMPACT_H),
     }
+}
+
+/// Card width in the grid: `COLS` cards fill the shelf between its side paddings.
+pub fn grid_card_w() -> f32 {
+    (body_size(Mode::Clipboard).width - 2.0 * STRIP_PAD - (COLS - 1) as f32 * CARD_GAP) / COLS as f32
+}
+
+/// Each clip's (row, column) in the grid, in selection order. Rows count across day groups.
+pub fn grid_cells(sections: &[(String, Vec<Hit>)]) -> Vec<(usize, usize)> {
+    let mut cells = Vec::new();
+    let mut row = 0;
+    for (_, hits) in sections {
+        cells.extend((0..hits.len()).map(|j| (row + j / COLS, j % COLS)));
+        row += hits.len().div_ceil(COLS);
+    }
+    cells
+}
+
+/// Where the grid row holding clip `index` starts, in the grid's scroll coordinates.
+pub fn grid_row_top(sections: &[(String, Vec<Hit>)], index: usize) -> Option<f32> {
+    let step = CARD_H + CARD_GAP;
+    let (mut y, mut first) = (GRID_TOP, 0);
+    for (_, hits) in sections {
+        let n = hits.len();
+        let top = y + LABEL_H + LABEL_GAP;
+        if index < first + n {
+            return Some(top + ((index - first) / COLS) as f32 * step);
+        }
+        y = top + n.div_ceil(COLS) as f32 * step - CARD_GAP + GROUP_GAP;
+        first += n;
+    }
+    None
 }
 
 /// The window size: body, plus ears, plus room for the menu bar / notch on top.
@@ -108,7 +157,10 @@ impl Lasso {
         }
         let body: Element<'_, Message> = match self.mode {
             Mode::Launcher => column![self.header(), divider(), container(self.list()).height(Fill), divider(), self.footer()].into(),
-            Mode::Clipboard => column![self.header(), self.pills(), container(self.strip()).height(Fill)].into(),
+            Mode::Clipboard => {
+                let cards = if self.expanded() { self.grid() } else { self.strip() };
+                column![self.header(), self.pills(), container(cards).height(Fill), self.grabber()].into()
+            }
         };
         let shelf = container(body)
             .width(Fill)
@@ -144,6 +196,23 @@ impl Lasso {
                 selection: Color { a: 0.45, ..BLUE },
             });
         let mut right = row![].spacing(8).align_y(Vertical::Center);
+        if let Some(release) = &self.update {
+            let label = if self.updating { "Updating…".to_string() } else { format!("Update to {}", release.version) };
+            right = right.push(
+                button(container(text(label).size(12).font(SEMIBOLD).color(Color::WHITE)).height(32).align_y(Vertical::Center))
+                    .padding([0, 14])
+                    .on_press_maybe((!self.updating).then_some(Message::Run(Cmd::Update)))
+                    .style(|_, status| button::Style {
+                        background: Some(Background::Color(match status {
+                            button::Status::Hovered => Color::from_rgb8(0x40, 0x9C, 0xFF),
+                            button::Status::Disabled => RAISED_HOVER,
+                            _ => BLUE,
+                        })),
+                        border: rounded(16.0),
+                        ..button::Style::default()
+                    }),
+            );
+        }
         if self.paused {
             right = right.push(
                 container(text("Paused").size(12).font(SEMIBOLD).color(ORANGE)).padding([5, 10]).style(|_| container::Style {
@@ -194,23 +263,101 @@ impl Lasso {
                     .style(move |_, status| pill_style(active, status)),
             );
         }
+        // Status lines ("Cleared 12 items", update progress) sit at the end of the pill row.
+        if let Some((message, _)) = &self.toast {
+            pills = pills.push(Space::new().width(Fill)).push(text(message.clone()).size(12).font(MEDIUM).color(GREEN).wrapping(text::Wrapping::None));
+        }
         container(pills).padding([0, 18]).height(40).align_y(Vertical::Center).into()
+    }
+
+    fn empty(&self) -> Element<'_, Message> {
+        let (title, detail) = if self.query.is_empty() && self.filter == Filter::All {
+            ("Nothing copied yet", "Copy text, links, images, files or colors. Everything stays on this Mac.")
+        } else {
+            ("No matches", "Try other words or another filter.")
+        };
+        container(
+            column![icons::icon(Icon::Clipboard, 22.0, DIM), text(title).size(14).font(SEMIBOLD), text(detail).size(12).color(MUTED)]
+                .spacing(6)
+                .align_x(Horizontal::Center),
+        )
+        .center(Fill)
+        .into()
+    }
+
+    /// The bottom edge: drag it to resize the shelf, click it to flip between strip and grid.
+    fn grabber(&self) -> Element<'_, Message> {
+        let color = if self.drag.is_some() { SECONDARY } else { DIM };
+        let handle = container(Space::new()).width(40).height(5).style(move |_| container::Style {
+            background: Some(color.into()),
+            border: rounded(2.5),
+            ..container::Style::default()
+        });
+        mouse_area(container(handle).width(Fill).height(GRAB_H).align_x(Horizontal::Center).align_y(Vertical::Center))
+            .on_press(Message::DragStart)
+            // A quick click can be over before the pointer listener starts; this catches it.
+            .on_release(Message::DragEnd)
+            .interaction(mouse::Interaction::ResizingVertically)
+            .into()
+    }
+
+    fn hit_card<'a>(&'a self, index: usize, hit: &Hit, width: f32) -> Element<'a, Message> {
+        match hit {
+            Hit::Clip(id) => match self.history.get(*id) {
+                Some(clip) => self.card(index, clip, width),
+                None => Space::new().width(width).into(),
+            },
+            _ => Space::new().width(width).into(),
+        }
+    }
+
+    /// Every clip at once: day groups of `COLS`-wide rows, scrolling down. Like the strip, only
+    /// rows near the visible part are built.
+    fn grid(&self) -> Element<'_, Message> {
+        if self.sections.is_empty() {
+            return self.empty();
+        }
+        let width = grid_card_w();
+        let step = CARD_H + CARD_GAP;
+        let (lo, hi) = (self.scroll_y - OVERSCAN * step, self.scroll_y + self.grid_view_h() + OVERSCAN * step);
+        let mut groups = Column::new().spacing(GROUP_GAP).padding(Padding { top: GRID_TOP, bottom: 18.0, left: STRIP_PAD, right: STRIP_PAD });
+        let (mut y, mut index) = (GRID_TOP, 0);
+        for (title, hits) in &self.sections {
+            let n = hits.len();
+            let rows = n.div_ceil(COLS);
+            let height = LABEL_H + LABEL_GAP + rows as f32 * step - CARD_GAP;
+            if y + height < lo || y > hi {
+                groups = groups.push(Space::new().width(Fill).height(height));
+            } else {
+                let top = y + LABEL_H + LABEL_GAP;
+                let first = ((lo - top) / step).floor().max(0.0) as usize;
+                let last = (((hi - top) / step).floor().max(0.0) as usize).min(rows - 1);
+                let mut lines = Column::new().spacing(CARD_GAP);
+                if first > 0 {
+                    lines = lines.push(Space::new().height(first as f32 * step - CARD_GAP));
+                }
+                for r in first..=last {
+                    let mut line = Row::new().spacing(CARD_GAP);
+                    for (j, hit) in hits.iter().enumerate().take(((r + 1) * COLS).min(n)).skip(r * COLS) {
+                        line = line.push(self.hit_card(index + j, hit, width));
+                    }
+                    lines = lines.push(line);
+                }
+                if last + 1 < rows {
+                    lines = lines.push(Space::new().height((rows - 1 - last) as f32 * step - CARD_GAP));
+                }
+                let label = container(text(title.as_str()).size(12).font(SEMIBOLD).color(MUTED)).height(LABEL_H);
+                groups = groups.push(column![label, lines].spacing(LABEL_GAP));
+            }
+            y += height + GROUP_GAP;
+            index += n;
+        }
+        scrollable(groups).id(LIST_ID).on_scroll(Message::Scrolled).width(Fill).height(Fill).style(thin_scrollbar).into()
     }
 
     fn strip(&self) -> Element<'_, Message> {
         if self.sections.is_empty() {
-            let (title, detail) = if self.query.is_empty() && self.filter == Filter::All {
-                ("Nothing copied yet", "Copy text, links, images, files or colors. Everything stays on this Mac.")
-            } else {
-                ("No matches", "Try other words or another filter.")
-            };
-            return container(
-                column![icons::icon(Icon::Clipboard, 22.0, DIM), text(title).size(14).font(SEMIBOLD), text(detail).size(12).color(MUTED)]
-                    .spacing(6)
-                    .align_x(Horizontal::Center),
-            )
-            .center(Fill)
-            .into();
+            return self.empty();
         }
         // Only cards inside the visible window (plus a margin) are built; spacers of the
         // exact same width stand in for the rest, so scrolling and geometry stay identical.
@@ -232,13 +379,7 @@ impl Lasso {
                     cards = cards.push(Space::new().width(first as f32 * step - CARD_GAP));
                 }
                 for (j, hit) in hits.iter().enumerate().take(last + 1).skip(first) {
-                    cards = cards.push(match hit {
-                        Hit::Clip(id) => match self.history.get(*id) {
-                            Some(clip) => self.card(index + j, clip),
-                            None => Space::new().width(CARD_W).into(),
-                        },
-                        _ => Space::new().width(CARD_W).into(),
-                    });
+                    cards = cards.push(self.hit_card(index + j, hit, CARD_W));
                 }
                 if last + 1 < n {
                     cards = cards.push(Space::new().width((n - 1 - last) as f32 * step - CARD_GAP));
@@ -261,7 +402,7 @@ impl Lasso {
             .into()
     }
 
-    fn card<'a>(&'a self, index: usize, clip: &'a Clip) -> Element<'a, Message> {
+    fn card<'a>(&'a self, index: usize, clip: &'a Clip, width: f32) -> Element<'a, Message> {
         let selected = index == self.selected;
         let (ink, base): (Ink, Option<Element<'a, Message>>) = match clip.kind {
             Kind::Image => match &clip.image {
@@ -342,7 +483,7 @@ impl Lasso {
             row![small_circle(pin, Message::Pin(clip.id), ink), small_circle(Icon::Trash, Message::Delete(clip.id), ink)].spacing(6)
         });
         let body = container(content).width(Fill).height(Fill).clip(true);
-        let mut layers = stack![].width(CARD_W).height(CARD_H);
+        let mut layers = stack![].width(width).height(CARD_H);
         layers = match base {
             // Photos and swatches: label at the bottom, actions float in the top corner.
             Some(base) => {
@@ -686,6 +827,10 @@ pub fn command_title(state: &Lasso, cmd: Cmd) -> String {
         Cmd::OpenSettings => "Open Settings".into(),
         Cmd::ReloadSettings => "Reload Settings".into(),
         Cmd::SleepDisplay => "Sleep Display".into(),
+        Cmd::Update => match &state.update {
+            Some(release) => format!("Update to Lasso {}", release.version),
+            None => "Check for Updates".into(),
+        },
         Cmd::Quit => "Quit Lasso".into(),
     }
 }
@@ -707,6 +852,9 @@ fn command_subtitle(state: &Lasso, cmd: Cmd) -> String {
         Cmd::OpenSettings => "Hotkeys, history size and ignored apps (config.toml)".into(),
         Cmd::ReloadSettings => "Apply changes from config.toml".into(),
         Cmd::SleepDisplay => "Turn the screen off now".into(),
+        Cmd::Update if state.updating => "Downloading…".into(),
+        Cmd::Update if state.update.is_some() => "Downloads it, checks its signature and restarts Lasso".into(),
+        Cmd::Update => format!("You have Lasso {}", crate::update::CURRENT),
         Cmd::Quit => "Stop Lasso and its hotkeys".into(),
     }
 }
@@ -833,10 +981,19 @@ pub fn seed_demo(history: &mut History) {
     }
 }
 
+/// The menu bar icon and the menu items that change while Lasso runs.
 #[cfg(target_os = "macos")]
-pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon, tray_icon::menu::CheckMenuItem)> {
+pub struct Tray {
+    _icon: tray_icon::TrayIcon,
+    pub pause: tray_icon::menu::CheckMenuItem,
+    pub update: tray_icon::menu::MenuItem,
+}
+
+#[cfg(target_os = "macos")]
+pub fn make_tray(config: &crate::config::Config) -> Option<Tray> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
     let pause = CheckMenuItem::with_id("pause", "Pause Capture", true, false, None);
+    let update = MenuItem::with_id("update", "Check for Updates…", true, None);
     let menu = Menu::new();
     menu.append_items(&[
         &MenuItem::with_id("launcher", format!("Open Launcher  {}", pretty_hotkey(&config.launcher_hotkey)), true, None),
@@ -845,6 +1002,8 @@ pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon,
         &pause,
         &MenuItem::with_id("settings", "Settings…", true, None),
         &PredefinedMenuItem::separator(),
+        &MenuItem::new(format!("Lasso {}", crate::update::CURRENT), false, None),
+        &update,
         &MenuItem::with_id("quit", "Quit Lasso", true, None),
     ])
     .ok()?;
@@ -855,7 +1014,7 @@ pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon,
         .build()
         .map_err(|e| eprintln!("lasso: menu bar icon failed: {e}"))
         .ok()?;
-    Some((tray, pause))
+    Some(Tray { _icon: tray, pause, update })
 }
 
 /// A clipboard outline drawn in code, used as a template image in the menu bar.
@@ -915,6 +1074,24 @@ mod tests {
     fn code_detection() {
         assert!(looks_like_code("fn main() {\n    println!(\"hi\");\n}"));
         assert!(!looks_like_code("Quarterly numbers look good, let's ship."));
+    }
+
+    #[test]
+    fn grid_layout() {
+        let sections = vec![("Pinned".to_string(), (0..2).map(Hit::Clip).collect()), ("Today".to_string(), (2..11).map(Hit::Clip).collect())];
+        let cells = grid_cells(&sections);
+        assert_eq!(cells.len(), 11);
+        assert_eq!(cells[1], (0, 1));
+        // A new day starts a new row.
+        assert_eq!(cells[2], (1, 0));
+        assert_eq!(cells[10], (3, 0));
+        let step = CARD_H + CARD_GAP;
+        let today = GRID_TOP + LABEL_H + LABEL_GAP + CARD_H + GROUP_GAP + LABEL_H + LABEL_GAP;
+        assert_eq!(grid_row_top(&sections, 0), Some(GRID_TOP + LABEL_H + LABEL_GAP));
+        assert_eq!(grid_row_top(&sections, 2), Some(today));
+        assert_eq!(grid_row_top(&sections, 7), Some(today + step));
+        assert_eq!(grid_row_top(&sections, 11), None);
+        assert!(grid_card_w() > CARD_W);
     }
 
     #[test]

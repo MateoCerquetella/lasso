@@ -28,6 +28,9 @@ file_search = true
 # Used for the "Search the web" result. {query} is replaced.
 search_url = "https://www.google.com/search?q={query}"
 
+# Look for a new version on GitHub now and then. Installing it is one click.
+check_updates = true
+
 # Never record copies made in these apps (bundle identifiers).
 # Password managers that mark their copies as concealed are skipped anyway.
 ignore_apps = [
@@ -50,6 +53,7 @@ pub struct Config {
     pub paste_on_enter: bool,
     pub file_search: bool,
     pub search_url: String,
+    pub check_updates: bool,
     pub ignore_apps: Vec<String>,
 }
 
@@ -64,6 +68,7 @@ impl Default for Config {
             paste_on_enter: true,
             file_search: true,
             search_url: "https://www.google.com/search?q={query}".into(),
+            check_updates: true,
             ignore_apps: [
                 "com.apple.keychainaccess",
                 "com.apple.Passwords",

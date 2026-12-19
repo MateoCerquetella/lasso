@@ -69,9 +69,11 @@ pub fn frontmost() -> Option<Frontmost> {
 }
 pub fn init_app() {}
 pub fn watch_modifier_taps(_taps: Vec<super::Mods>, _on_tap: impl Fn(usize) + 'static) {}
-pub fn panel_origin(_width: f32) -> Option<(f32, f32, f32)> {
+pub fn panel_origin(_width: f32) -> Option<super::Placement> {
     None
 }
+
+pub fn set_panel_height(_handle: iced::window::raw_window_handle::RawWindowHandle, _height: f32) {}
 pub fn activate_self() {}
 pub fn restore_focus(_to: Option<&Frontmost>) {}
 pub fn accessibility_trusted(_prompt: bool) -> bool {

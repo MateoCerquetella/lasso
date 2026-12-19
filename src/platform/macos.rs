@@ -1,6 +1,6 @@
 //! macOS glue: NSPasteboard, NSWorkspace, app activation, the ⌘V keystroke and Accessibility.
 
-use super::{Content, Copied, Frontmost, Mods};
+use super::{Content, Copied, Frontmost, Mods, Placement};
 use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSEventMask, NSEventModifierFlags, NSEventType};
@@ -283,8 +283,7 @@ pub fn tune_window(handle: RawWindowHandle) {
 }
 
 /// Where the shelf goes: centered on the screen under the mouse, hanging from its top edge.
-/// Returns winit coordinates (top-left origin) and the menu bar / notch height to pad by.
-pub fn panel_origin(width: f32) -> Option<(f32, f32, f32)> {
+pub fn panel_origin(width: f32) -> Option<Placement> {
     let mtm = MainThreadMarker::new()?;
     let screens = NSScreen::screens(mtm);
     let main_height = screens.firstObject()?.frame().size.height;
@@ -304,7 +303,25 @@ pub fn panel_origin(width: f32) -> Option<(f32, f32, f32)> {
         inset = inset.max(screen.safeAreaInsets().top);
     }
     let x = frame.origin.x + (frame.size.width - width as f64) / 2.0;
-    Some((x as f32, (main_height - top) as f32, inset.clamp(0.0, 64.0) as f32))
+    Some(Placement {
+        x: x as f32,
+        y: (main_height - top) as f32,
+        inset: inset.clamp(0.0, 64.0) as f32,
+        room: (top - visible.origin.y) as f32,
+    })
+}
+
+/// Changes the panel's height keeping its top edge in place (AppKit grows windows upward).
+pub fn set_panel_height(handle: RawWindowHandle, height: f32) {
+    let RawWindowHandle::AppKit(handle) = handle else { return };
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    if let Some(window) = view.window() {
+        let mut frame = window.frame();
+        let top = frame.origin.y + frame.size.height;
+        frame.size.height = height as f64;
+        frame.origin.y = top - height as f64;
+        window.setFrame_display(frame, true);
+    }
 }
 
 /// Writes an app's icon as TIFF via AppKit (for apps without an .icns file).

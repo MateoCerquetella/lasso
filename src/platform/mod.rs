@@ -65,3 +65,14 @@ pub fn open(target: &str) {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = std::process::Command::new(opener).arg(target).spawn();
 }
+
+/// Where the shelf goes on screen, in window coordinates (top-left origin).
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub x: f32,
+    pub y: f32,
+    /// Menu bar / notch height to pad the content by.
+    pub inset: f32,
+    /// Height available from the top of the screen down to the Dock.
+    pub room: f32,
+}

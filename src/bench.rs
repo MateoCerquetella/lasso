@@ -43,11 +43,14 @@ fn frame_cost() {
     let style = iced_core::renderer::Style { text_color: view::TEXT };
     let window = iced::window::Id::unique();
 
-    for mode in [Mode::Clipboard, Mode::Launcher] {
+    // The clipboard shelf as a strip, then dragged tall into the grid, then the launcher.
+    for (mode, shelf) in [(Mode::Clipboard, view::COMPACT_H), (Mode::Clipboard, 760.0), (Mode::Launcher, view::COMPACT_H)] {
         lasso.mode = mode;
+        lasso.shelf_h = shelf;
         lasso.query.clear();
         lasso.refresh();
-        let size = view::panel_size(mode, 24.0);
+        let size = iced::Size::new(lasso.body().width + 2.0 * view::EAR, lasso.body().height + 24.0);
+        let mode = if lasso.expanded() { "Clipboard grid".to_string() } else { format!("{mode:?}") };
         let mut cache = iced_runtime::user_interface::Cache::default();
         let mut frames = Vec::new();
         for i in 0..60 {
@@ -82,7 +85,7 @@ fn frame_cost() {
             typing_frame.push(start.elapsed());
         }
         println!(
-            "BENCH {mode:?}: {} clips, frame (view+layout+draw) median {:.2} ms, first frame on open {:.2} ms, search per keystroke median {:.3} ms, keystroke to drawn results median {:.2} ms max {:.2} ms",
+            "BENCH {mode}: {} clips, frame (view+layout+draw) median {:.2} ms, first frame on open {:.2} ms, search per keystroke median {:.3} ms, keystroke to drawn results median {:.2} ms max {:.2} ms",
             lasso.history.clips.len(),
             median(frames).as_secs_f64() * 1e3,
             median(cold).as_secs_f64() * 1e3,
@@ -95,6 +98,7 @@ fn frame_cost() {
     let mut hidden = Vec::new();
     lasso.visible = false;
     lasso.mode = Mode::Clipboard;
+    lasso.shelf_h = view::COMPACT_H;
     lasso.query.clear();
     lasso.refresh();
     let size = view::panel_size(Mode::Clipboard, 24.0);

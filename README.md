@@ -19,11 +19,13 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 - **Clipboard history**: text, links, images and screenshots, Finder files, and colors (`#hex`, `rgb()`) shown as swatches. Copying the same thing again moves it to the top instead of duplicating it.
 - **Paste where you were**: `↵` puts the clip back on the clipboard, returns to the previous app and presses `⌘V` for you. `⌘↵` only copies.
 - **Search and filter**: type to filter (all words must match the text or the source app), or use the pills (★ pinned, All, Text, Links, Images, Files, Colors; empty ones hide). `⌘[` / `⌘]` cycles them.
+- **Pull it down to see everything**: drag the shelf's bottom edge down and the strip becomes a grid of every clip, grouped by day and scrolling down. Click the edge (or `⌘↓` / `⌘↑`) to flip between the two. Lasso remembers the size.
 - **Pins**: `⌘P` keeps a clip forever. The history limit only drops unpinned clips.
 - **Privacy**: everything stays in `~/Library/Application Support/Lasso`, with nothing uploaded. Copies that password managers mark as concealed or transient ([nspasteboard.org](http://nspasteboard.org) types) are never stored. You can list apps to ignore and pause capture from the menu bar.
 - **Launcher**: fuzzy app search that learns which apps you open most, Spotlight file results, a calculator (`(12+30)*2.5`, `sqrt(2)`, `2^10`), commands (pause capture, clear history, launch at login, sleep display, settings) and a web search fallback.
 - **Notch shelf**: drops from the top of the screen under your mouse, works over full-screen apps and on every Space, and hides when you click away. It's a menu-bar app with no Dock icon.
 - **Fast**: the strip only builds the cards you can see, search runs on text prepared once, the history is written in the background, and paste fires as soon as your app is back in front. See [Speed](#speed).
+- **Updates in one click**: Lasso checks GitHub for a new version now and then. When there is one, an **Update** button shows up in the panel (and in the menu bar). It downloads the release, checks it's signed by Lasso's certificate, swaps the app and restarts it, with no Terminal involved.
 - **Keyboard first**: `←→` through cards, `↑↓` (or `⌃N`/`⌃P`) through rows, `⌘1`–`⌘9` to pick one, `⇥` to switch modes, `⌃X` to delete a clip, `⌘,` for settings, `esc` to clear the query and then close.
 
 ## Install
@@ -35,7 +37,7 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 
 Coming from Echo or Patina (the old names)? Delete the old app. Lasso moves your history, settings and launch-at-login over on first launch; allow Lasso in Accessibility again.
 
-Ad-hoc signed builds get a new identity each time, so after installing a new build, toggle Lasso off and on again in the Accessibility list.
+**Updating**: from 0.6 on, click **Update** in the panel or **Check for Updates…** in the menu bar. Releases are signed with Lasso's own certificate, so macOS sees each update as the same app and the Accessibility permission stays. (Coming from 0.5 or earlier, install 0.6 by hand once and allow Accessibility one last time. Those builds had a new ad-hoc identity each time.)
 
 ## Settings
 
@@ -50,6 +52,7 @@ max_image_mb = 25
 paste_on_enter = true
 file_search = true
 search_url = "https://www.google.com/search?q={query}"
+check_updates = true               # look for new versions on GitHub; installing is one click
 ignore_apps = ["com.apple.keychainaccess", "com.1password.1password"]
 ```
 
@@ -78,6 +81,8 @@ LASSO_DEBUG=1 cargo run                          # log panel and focus events
 | Background work per clipboard check while hidden | 1.4 ms | ~0 ms |
 | Saving the history | on the UI thread | background writer |
 
+The tall grid (v0.6) redraws in 0.26 ms with the same 500 clips, since it only builds the rows on screen.
+
 Paste waits for the previous app to be in front again (usually a few ms) instead of a fixed 120 ms.
 
 ## How it works
@@ -93,6 +98,7 @@ Paste waits for the previous app to be in front again (usually a few ms) instead
 | Fuzzy matching | `nucleo-matcher` |
 | Files | `mdfind` (the Spotlight index) |
 | App icons | `sips` from each bundle's `.icns`, cached as PNG |
+| Updates | GitHub releases API via macOS's `curl`, `ditto` to unpack, `codesign` to check the signature against the running app's |
 
 ## License
 

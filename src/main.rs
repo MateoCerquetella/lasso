@@ -9,6 +9,7 @@ mod history;
 mod icons;
 mod platform;
 mod search;
+mod update;
 mod view;
 
 use apps::App;
@@ -19,7 +20,7 @@ use history::{History, Kind};
 use iced::futures::SinkExt;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{operation, scrollable};
-use iced::{Event, Point, Subscription, Task, event, window};
+use iced::{Event, Point, Size, Subscription, Task, event, mouse, window};
 use platform::{Content, Frontmost};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -93,11 +94,12 @@ pub enum Cmd {
     OpenSettings,
     ReloadSettings,
     SleepDisplay,
+    Update,
     Quit,
 }
 
 impl Cmd {
-    const ALL: [Cmd; 8] = [
+    const ALL: [Cmd; 9] = [
         Cmd::ClipboardHistory,
         Cmd::TogglePause,
         Cmd::ClearHistory,
@@ -105,6 +107,7 @@ impl Cmd {
         Cmd::OpenSettings,
         Cmd::ReloadSettings,
         Cmd::SleepDisplay,
+        Cmd::Update,
         Cmd::Quit,
     ];
 
@@ -118,6 +121,7 @@ impl Cmd {
             Cmd::OpenSettings => "preferences config hotkey",
             Cmd::ReloadSettings => "preferences config refresh",
             Cmd::SleepDisplay => "screen lock",
+            Cmd::Update => "upgrade new version release install",
             Cmd::Quit => "exit close",
         }
     }
@@ -165,8 +169,37 @@ pub enum Message {
     Copy(u64),
     Shoot,
     Shot(window::Screenshot),
+    /// The shelf's bottom edge was grabbed; `DragTo` follows the pointer until `DragEnd`.
+    DragStart,
+    DragTo(f32),
+    DragEnd,
+    /// A finished update check, and whether someone asked for it.
+    UpdateChecked(Result<update::Release, String>, bool),
+    UpdateInstalled(Result<PathBuf, String>),
     Noop,
 }
+
+/// A drag on the shelf's bottom edge: the shelf height when it was grabbed, and whether it moved yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Drag {
+    start: f32,
+    moved: bool,
+}
+
+/// Window state worth keeping between launches (`ui.json`).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct UiState {
+    shelf_height: f32,
+    tall_height: f32,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self { shelf_height: view::COMPACT_H, tall_height: view::TALL_H }
+    }
+}
+
 
 /// Command-line options, mostly for development and CI screenshots.
 #[derive(Default)]
@@ -217,7 +250,7 @@ pub struct Lasso {
     taps_need_trust: bool,
     last_trust_check: Instant,
     #[cfg(target_os = "macos")]
-    tray: Option<(tray_icon::TrayIcon, tray_icon::menu::CheckMenuItem)>,
+    tray: Option<view::Tray>,
     window: Option<window::Id>,
     pub visible: bool,
     focused: bool,
@@ -241,10 +274,25 @@ pub struct Lasso {
     pub armed_clear: bool,
     pub toast: Option<(String, Instant)>,
     pub at_login: bool,
+    /// The clipboard shelf's height, dragged by its bottom edge; `tall_h` is where a click expands it to.
+    pub shelf_h: f32,
+    tall_h: f32,
+    /// Height from the top of the screen down to the Dock.
+    room: f32,
+    pub drag: Option<Drag>,
+    /// A newer release than this one, once a check found it.
+    pub update: Option<update::Release>,
+    pub updating: bool,
+    checking: bool,
+    last_update_check: Option<Instant>,
+    booted: Instant,
     args: Args,
 }
 
 fn main() -> iced::Result {
+    if let Some(code) = update_cli() {
+        std::process::exit(code);
+    }
     let mut daemon = iced::daemon(Lasso::boot, Lasso::update, Lasso::view)
         .title(|_: &Lasso, _| "Lasso".to_string())
         .subscription(Lasso::subscription)
@@ -302,6 +350,39 @@ fn external_events() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
+/// `--check-update`, `--update-dry-run [url]` and `--update-from [url]`: the updater without
+/// the panel, for CI. Without a URL they use the latest GitHub release.
+fn update_cli() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).take(2).collect();
+    let flag = args.first()?.as_str();
+    let release = || match args.get(1) {
+        Some(url) => Ok(update::Release { version: "local".into(), url: url.clone() }),
+        None => update::latest(),
+    };
+    let result = match flag {
+        "--check-update" => update::latest().map(|r| {
+            format!("LASSO_UPDATE current={} latest={} newer={} url={}", update::CURRENT, r.version, update::is_newer(&r.version, update::CURRENT), r.url)
+        }),
+        "--update-dry-run" => release().and_then(|r| update::dry_run(&r).map(|()| format!("LASSO_UPDATE_OK {}", r.url))),
+        "--update-from" => release().and_then(|r| update::install(&r).map(|b| format!("LASSO_UPDATED {}", b.display()))),
+        _ => return None,
+    };
+    match result {
+        Ok(line) => {
+            println!("{line}");
+            Some(0)
+        }
+        Err(e) => {
+            eprintln!("lasso: update: {e}");
+            Some(1)
+        }
+    }
+}
+
+fn load_ui(dir: &std::path::Path) -> UiState {
+    std::fs::read(dir.join("ui.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 fn load_usage(dir: &std::path::Path) -> HashMap<String, u32> {
     std::fs::read(dir.join("usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -316,6 +397,7 @@ impl Lasso {
         if args.demo {
             view::seed_demo(&mut history);
         }
+        let ui = load_ui(&dir);
         let state = Self {
             // Scanned in the background right after start, so launch never waits on the disk.
             apps: Vec::new(),
@@ -356,6 +438,15 @@ impl Lasso {
             armed_clear: false,
             toast: error.map(|e| (e, Instant::now() + Duration::from_secs(8))),
             at_login: platform::launches_at_login(),
+            shelf_h: ui.shelf_height.max(view::COMPACT_H),
+            tall_h: ui.tall_height.max(view::COMPACT_H + view::EXPAND_AT),
+            room: 0.0,
+            drag: None,
+            update: None,
+            updating: false,
+            checking: false,
+            last_update_check: None,
+            booted: Instant::now(),
             config,
             args,
         };
@@ -363,7 +454,17 @@ impl Lasso {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        // Pointer moves are only listened to while the shelf's edge is being dragged.
+        let drag = match self.drag {
+            Some(_) => event::listen_with(|event, _status, _id| match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::DragTo(position.y)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::DragEnd),
+                _ => None,
+            }),
+            None => Subscription::none(),
+        };
         Subscription::batch([
+            drag,
             Subscription::run(external_events),
             iced::time::every(Duration::from_millis(400)).map(|_| Message::Poll),
             event::listen_with(|event, _status, id| match event {
@@ -377,7 +478,7 @@ impl Lasso {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         // Never log keystrokes or queries.
-        if !matches!(message, Message::Poll | Message::Scrolled(_) | Message::Key(..) | Message::Query(_)) {
+        if !matches!(message, Message::Poll | Message::Scrolled(_) | Message::Key(..) | Message::Query(_) | Message::DragTo(_)) {
             debug(|| format!("{message:?}").chars().take(160).collect());
         }
         match message {
@@ -397,6 +498,11 @@ impl Lasso {
                     Task::none()
                 }
                 "settings" => self.run_command(Cmd::OpenSettings),
+                // Open the launcher too, so the check's result and the download show somewhere.
+                "update" => {
+                    let show = if self.visible { Task::none() } else { self.show(Mode::Launcher) };
+                    show.chain(self.run_command(Cmd::Update))
+                }
                 "quit" => self.run_command(Cmd::Quit),
                 _ => Task::none(),
             },
@@ -536,8 +642,150 @@ impl Lasso {
                 }
                 iced::exit()
             }
+            Message::DragStart => {
+                self.drag = Some(Drag { start: self.shelf_h, moved: false });
+                Task::none()
+            }
+            Message::DragTo(y) => {
+                let Some(drag) = &mut self.drag else { return Task::none() };
+                // The window's top stays put, so the pointer's y says where the bottom edge goes
+                // (the edge was grabbed about halfway down its height).
+                let height = (y - self.inset + view::GRAB_H / 2.0).round();
+                if !drag.moved {
+                    if (height - drag.start).abs() < 6.0 {
+                        return Task::none();
+                    }
+                    drag.moved = true;
+                }
+                if (height - self.shelf_h).abs() < 1.0 { Task::none() } else { self.set_shelf(height) }
+            }
+            Message::DragEnd => {
+                let Some(drag) = self.drag.take() else { return Task::none() };
+                let task = if !drag.moved {
+                    // A click on the edge flips between the strip and the tall grid.
+                    self.toggle_shelf()
+                } else if self.expanded() {
+                    self.tall_h = self.shelf_h;
+                    Task::none()
+                } else {
+                    // Let go between the two: settle back on the strip.
+                    self.set_shelf(view::COMPACT_H)
+                };
+                self.save_ui();
+                task
+            }
+            Message::UpdateChecked(result, manual) => {
+                self.checking = false;
+                let say = |me: &mut Self, text: String| {
+                    if manual {
+                        me.toast = Some((text, Instant::now() + Duration::from_secs(6)));
+                    }
+                };
+                match result {
+                    Ok(release) if update::is_newer(&release.version, update::CURRENT) => {
+                        say(self, format!("Lasso {} is out: click Update to install it", release.version));
+                        #[cfg(target_os = "macos")]
+                        if let Some(tray) = &self.tray {
+                            tray.update.set_text(format!("Install Lasso {}…", release.version));
+                        }
+                        self.update = Some(release);
+                        self.refresh();
+                    }
+                    Ok(_) => say(self, format!("Lasso {} is up to date", update::CURRENT)),
+                    Err(e) => {
+                        debug(|| format!("update check failed: {e}"));
+                        say(self, format!("Couldn't check for updates: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::UpdateInstalled(Ok(bundle)) => {
+                self.history.flush_now();
+                self.save_ui();
+                update::relaunch(&bundle);
+                iced::exit()
+            }
+            Message::UpdateInstalled(Err(e)) => {
+                self.updating = false;
+                self.toast = Some((format!("Update failed: {e}"), Instant::now() + Duration::from_secs(10)));
+                Task::none()
+            }
             Message::Noop => Task::none(),
         }
+    }
+
+    /// Whether the clipboard shelf is pulled down into the tall grid.
+    pub fn expanded(&self) -> bool {
+        self.mode == Mode::Clipboard && self.shelf_h >= view::COMPACT_H + view::EXPAND_AT
+    }
+
+    /// The panel body for the current mode; the clipboard shelf's height is the dragged one.
+    pub fn body(&self) -> Size {
+        let size = view::body_size(self.mode);
+        match self.mode {
+            Mode::Launcher => size,
+            Mode::Clipboard => Size::new(size.width, self.shelf_h),
+        }
+    }
+
+    fn max_shelf(&self) -> f32 {
+        let room = if self.room > 0.0 { self.room } else { 820.0 };
+        (room - self.inset - 12.0).max(view::COMPACT_H)
+    }
+
+    /// Resizes the clipboard shelf, keeping its top edge on the screen's top.
+    fn set_shelf(&mut self, height: f32) -> Task<Message> {
+        let was = self.expanded();
+        self.shelf_h = height.clamp(view::COMPACT_H, self.max_shelf());
+        let resize = match self.window {
+            Some(id) if self.visible && self.mode == Mode::Clipboard => {
+                let size = Size::new(self.body().width + 2.0 * view::EAR, self.shelf_h + self.inset);
+                if cfg!(target_os = "macos") {
+                    // winit's resize keeps the bottom edge still on macOS; AppKit's own setFrame doesn't.
+                    window::run(id, move |w| {
+                        if let Ok(handle) = w.window_handle() {
+                            platform::set_panel_height(handle.as_raw(), size.height);
+                        }
+                    })
+                    .discard()
+                } else {
+                    window::resize(id, size)
+                }
+            }
+            _ => Task::none(),
+        };
+        if was == self.expanded() {
+            return resize;
+        }
+        // The strip scrolls sideways and the grid down: start the new one at the top, then
+        // bring the selection into view.
+        let snap = self.scroll_to_start();
+        Task::batch([resize, snap.chain(self.scroll_into_view())])
+    }
+
+    fn toggle_shelf(&mut self) -> Task<Message> {
+        if self.expanded() {
+            self.tall_h = self.shelf_h;
+            self.set_shelf(view::COMPACT_H)
+        } else {
+            self.set_shelf(self.tall_h.max(view::COMPACT_H + view::EXPAND_AT))
+        }
+    }
+
+    fn save_ui(&self) {
+        let state = UiState { shelf_height: self.shelf_h, tall_height: self.tall_h };
+        if let Ok(json) = serde_json::to_vec(&state) {
+            history::write_in_background(self.history.dir.join("ui.json"), json);
+        }
+    }
+
+    /// Asks GitHub for the latest release in the background.
+    fn check_updates(&mut self, manual: bool) -> Task<Message> {
+        self.checking = true;
+        self.last_update_check = Some(Instant::now());
+        Task::perform(tokio::task::spawn_blocking(update::latest), move |r| {
+            Message::UpdateChecked(r.unwrap_or_else(|e| Err(e.to_string())), manual)
+        })
     }
 
     fn start(&mut self) -> Task<Message> {
@@ -637,6 +885,17 @@ impl Lasso {
         if self.toast.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
             self.toast = None;
         }
+        // Look for a new version a little after launch, then every 6 hours.
+        let due = match self.last_update_check {
+            Some(at) => at.elapsed() > Duration::from_secs(6 * 3600),
+            None => self.booted.elapsed() > Duration::from_secs(8),
+        };
+        if due && self.config.check_updates && !self.checking && self.update.is_none() {
+            if updates_supported() {
+                return self.check_updates(false);
+            }
+            self.last_update_check = Some(Instant::now());
+        }
         // Once Accessibility is granted, re-arm the modifier-tap watchers so they see other apps.
         if self.taps_need_trust && self.last_trust_check.elapsed() > Duration::from_secs(2) {
             self.last_trust_check = Instant::now();
@@ -716,6 +975,7 @@ impl Lasso {
         self.visible = false;
         self.focused = false;
         self.armed_clear = false;
+        self.drag = None;
         let previous = self.previous.take();
         if restore {
             platform::restore_focus(previous.as_ref());
@@ -741,12 +1001,15 @@ impl Lasso {
 
     /// Sizes the window for the current mode and hangs it from the top of the screen under the mouse.
     fn place(&mut self, id: window::Id) -> Task<Message> {
-        let body = view::body_size(self.mode);
-        let origin = platform::panel_origin(body.width + 2.0 * view::EAR);
-        self.inset = origin.map_or(0.0, |(_, _, inset)| inset);
-        let resize = window::resize(id, view::panel_size(self.mode, self.inset));
+        let width = self.body().width + 2.0 * view::EAR;
+        let origin = platform::panel_origin(width);
+        self.inset = origin.map_or(0.0, |p| p.inset);
+        self.room = origin.map_or(0.0, |p| p.room);
+        // A shelf dragged tall on a big screen still has to fit this one.
+        self.shelf_h = self.shelf_h.clamp(view::COMPACT_H, self.max_shelf());
+        let resize = window::resize(id, Size::new(width, self.body().height + self.inset));
         match origin {
-            Some((x, y, _)) => resize.chain(window::move_to(id, Point::new(x, y))),
+            Some(p) => resize.chain(window::move_to(id, Point::new(p.x, p.y))),
             None => resize,
         }
     }
@@ -754,8 +1017,8 @@ impl Lasso {
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         #[cfg(target_os = "macos")]
-        if let Some((_, item)) = &self.tray {
-            item.set_checked(paused);
+        if let Some(tray) = &self.tray {
+            tray.pause.set_checked(paused);
         }
     }
 
@@ -804,7 +1067,7 @@ impl Lasso {
         let words = search::words(&query);
         let commands: Vec<Hit> = Cmd::ALL
             .into_iter()
-            .filter(|c| cfg!(target_os = "macos") || !matches!(c, Cmd::LaunchAtLogin | Cmd::SleepDisplay))
+            .filter(|c| cfg!(target_os = "macos") || !matches!(c, Cmd::LaunchAtLogin | Cmd::SleepDisplay | Cmd::Update))
             .filter(|c| {
                 let hay = format!("{} {}", view::command_title(self, *c), c.keywords()).to_lowercase();
                 words.iter().all(|w| hay.split_whitespace().any(|h| h.starts_with(w.as_str())))
@@ -874,6 +1137,19 @@ impl Lasso {
                     self.update(Message::Query(String::new()))
                 }
             }
+            // ⌘↓ pulls the shelf down into the tall grid, ⌘↑ folds it back into the strip.
+            (Key::Named(Named::ArrowDown), _) if mods.command() && self.mode == Mode::Clipboard && !self.expanded() => {
+                let task = self.toggle_shelf();
+                self.save_ui();
+                task
+            }
+            (Key::Named(Named::ArrowUp), _) if mods.command() && self.expanded() => {
+                let task = self.toggle_shelf();
+                self.save_ui();
+                task
+            }
+            (Key::Named(Named::ArrowDown), _) if self.expanded() => self.grid_step(true),
+            (Key::Named(Named::ArrowUp), _) if self.expanded() => self.grid_step(false),
             (Key::Named(Named::ArrowDown), _) => step(self, 1),
             (Key::Named(Named::ArrowUp), _) => step(self, -1),
             (Key::Named(Named::ArrowRight), _) if self.mode == Mode::Clipboard => step(self, 1),
@@ -910,8 +1186,39 @@ impl Lasso {
         }
     }
 
+    /// Up or down one row in the tall grid, to the card nearest the same column.
+    fn grid_step(&mut self, down: bool) -> Task<Message> {
+        let cells = view::grid_cells(&self.sections);
+        let Some(&(row, col)) = cells.get(self.selected) else { return Task::none() };
+        let target = if down { row + 1 } else { row.wrapping_sub(1) };
+        if let Some((i, _)) = cells.iter().enumerate().filter(|(_, (r, _))| *r == target).min_by_key(|(_, (_, c))| c.abs_diff(col)) {
+            self.selected = i;
+            self.armed_clear = false;
+        }
+        self.scroll_into_view()
+    }
+
     /// Keeps the selection inside the scrolled viewport: rows in the launcher, cards in the shelf.
     fn scroll_into_view(&mut self) -> Task<Message> {
+        if self.expanded() {
+            let Some(top) = view::grid_row_top(&self.sections, self.selected) else { return Task::none() };
+            let height = self.grid_view_h();
+            let target = if top - view::GRID_TOP < self.scroll_y {
+                // Show the day label too when it's the group's first row.
+                Some((top - view::GRID_TOP - view::LABEL_H - view::LABEL_GAP).max(0.0))
+            } else if top + view::CARD_H > self.scroll_y + height - view::GRID_TOP {
+                Some(top + view::CARD_H - height + view::GRID_TOP * 2.0)
+            } else {
+                None
+            };
+            return match target {
+                Some(y) => {
+                    self.scroll_y = y;
+                    operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x: 0.0, y })
+                }
+                None => Task::none(),
+            };
+        }
         if self.mode == Mode::Clipboard {
             let mut x = view::STRIP_PAD;
             let mut index = 0;
@@ -1094,10 +1401,40 @@ impl Lasso {
                 platform::sleep_display();
                 hide
             }
+            Cmd::Update => {
+                if self.updating || self.checking {
+                    return Task::none();
+                }
+                if !updates_supported() {
+                    let why = update::current_bundle().err().unwrap_or_else(|| "updates are for the macOS app".into());
+                    self.toast = Some((format!("Can't update here: {why}"), Instant::now() + Duration::from_secs(6)));
+                    return Task::none();
+                }
+                let Some(release) = self.update.clone() else {
+                    self.toast = Some(("Checking for updates…".into(), Instant::now() + Duration::from_secs(25)));
+                    return self.check_updates(true);
+                };
+                self.updating = true;
+                self.toast = Some((format!("Downloading Lasso {}…", release.version), Instant::now() + Duration::from_secs(900)));
+                Task::perform(tokio::task::spawn_blocking(move || update::install(&release)), |r| {
+                    Message::UpdateInstalled(r.unwrap_or_else(|e| Err(e.to_string())))
+                })
+            }
             Cmd::Quit => {
                 self.history.flush_now();
+                self.save_ui();
                 iced::exit()
             }
         }
     }
+
+    /// The tall grid's visible height: the shelf minus its search bar, pills and grab edge.
+    pub fn grid_view_h(&self) -> f32 {
+        self.shelf_h - view::CHROME_H
+    }
+}
+
+/// Updates swap the macOS app bundle; other builds are run from source.
+fn updates_supported() -> bool {
+    cfg!(target_os = "macos") && update::current_bundle().is_ok()
 }

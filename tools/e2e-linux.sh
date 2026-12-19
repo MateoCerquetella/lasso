@@ -67,4 +67,45 @@ PID=$!; sleep 2.5
 focus; for i in $(seq 1 37); do xdotool key Right; sleep 0.05; done; sleep 0.3; xdotool key Return; sleep 1
 check "37 steps right then Enter copies clip 37" "$(xclip -o -selection clipboard 2>/dev/null)" "long history clip 37"
 kill $PID 2>/dev/null
+
+echo "== 6. drag the bottom edge down: the strip becomes a grid of everything, and stays that size"
+sleep 0.5
+now=$(date +%s); midnight=$(date -d 'today 00:00' +%s)
+{
+  printf '{"next_id":201,"clips":['
+  for i in $(seq 0 199); do
+    [ "$i" -gt 0 ] && printf ','
+    printf '{"id":%d,"kind":"Text","text":"grid clip %d","created":%d,"used":%d}' $((i + 1)) "$i" $((now - i * 5)) $((now - i * 5))
+  done
+  printf ']}'
+} > $LASSO_HOME/history.json
+today=$(( (now - midnight) / 5 + 1 )); [ $today -gt 200 ] && today=200
+expect=$([ $today -ge 5 ] && echo 4 || echo $today)
+geometry() { eval "$(xdotool getwindowgeometry --shell "$(xdotool search --onlyvisible --name '^Lasso$' | head -1)")"; }
+/app/Lasso --clipboard --delay 8000 --screenshot /out/e2e-grid.png >/tmp/p7.log 2>&1 &
+PID=$!; timeout 20 xdotool search --sync --onlyvisible --name '^Lasso$' >/dev/null; sleep 2
+geometry; h0=$HEIGHT; gx=$((X + WIDTH / 2)); gy=$((Y + HEIGHT - 8))
+xdotool mousemove $gx $gy; sleep 0.2; xdotool mousedown 1; sleep 0.2
+for d in $(seq 20 20 280); do xdotool mousemove $gx $((gy + d)); sleep 0.03; done
+sleep 0.3; xdotool mouseup 1; sleep 1
+geometry
+check "compact shelf is 288 tall" "$h0" "288"
+check "dragging the edge grows the shelf" "$([ "$HEIGHT" -ge $((h0 + 270)) ] && echo yes || echo "no $h0 -> $HEIGHT")" "yes"
+check "the new height is saved" "$(grep -o '"shelf_height":[0-9]*' $LASSO_HOME/ui.json | cut -d: -f2)" "$HEIGHT"
+tall=$HEIGHT
+wait $PID
+/app/Lasso --clipboard >/tmp/p8.log 2>&1 &
+PID=$!; timeout 20 xdotool search --sync --onlyvisible --name '^Lasso$' >/dev/null; sleep 2
+geometry
+check "reopens at the dragged height" "$HEIGHT" "$tall"
+gx=$((X + WIDTH / 2)); gy=$((Y + HEIGHT - 8))
+xdotool mousemove $gx $gy; sleep 0.2; xdotool click 1; sleep 0.8
+geometry
+check "a click on the edge folds it back" "$HEIGHT" "288"
+focus; xdotool key ctrl+Down; sleep 0.8
+geometry
+check "ctrl/cmd+Down expands it again" "$HEIGHT" "$tall"
+xdotool key Down; sleep 0.3; xdotool key Return; sleep 1
+check "Down in the grid moves a whole row" "$(xclip -o -selection clipboard 2>/dev/null)" "grid clip $expect"
+kill $PID 2>/dev/null
 echo "RESULT pass=$pass fail=$fail"
