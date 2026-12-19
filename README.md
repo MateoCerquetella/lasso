@@ -12,7 +12,7 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 <p align="center"><img src="assets/screens/clipboard.png" width="620" alt="Clipboard history with preview"></p>
 <p align="center"><img src="assets/screens/launcher.png" width="620" alt="Launcher: apps, clipboard and Spotlight files"></p>
 
-<sub>Screenshots from the CI run on macOS 15.</sub>
+<sub>Rendered by the app on macOS 15 in CI, shown on a mock desktop.</sub>
 
 ## Features
 
