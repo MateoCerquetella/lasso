@@ -1,0 +1,895 @@
+//! Patina: a launcher and clipboard history for macOS.
+
+mod apps;
+mod calc;
+mod config;
+mod history;
+mod platform;
+mod search;
+mod view;
+
+use apps::App;
+use config::Config;
+use global_hotkey::hotkey::HotKey;
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use history::{History, Kind};
+use iced::futures::SinkExt;
+use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::widget::{operation, scrollable};
+use iced::{Event, Point, Subscription, Task, event, window};
+use platform::{Content, Frontmost};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub const WIDTH: f32 = 760.0;
+pub const HEIGHT: f32 = 480.0;
+pub const ROW_H: f32 = 44.0;
+pub const HEADER_H: f32 = 28.0;
+pub const LIST_PAD: f32 = 6.0;
+pub const QUERY_ID: &str = "query";
+pub const LIST_ID: &str = "list";
+
+/// `PATINA_DEBUG=1 patina` logs panel and focus events to stderr.
+fn debug(what: impl FnOnce() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("PATINA_DEBUG").is_some()) {
+        eprintln!("patina: {}", what());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Launcher,
+    Clipboard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Pinned,
+    Text,
+    Links,
+    Images,
+    Files,
+    Colors,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 7] = [Filter::All, Filter::Pinned, Filter::Text, Filter::Links, Filter::Images, Filter::Files, Filter::Colors];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::All => "All",
+            Filter::Pinned => "Pinned",
+            Filter::Text => "Text",
+            Filter::Links => "Links",
+            Filter::Images => "Images",
+            Filter::Files => "Files",
+            Filter::Colors => "Colors",
+        }
+    }
+
+    pub fn accepts(self, clip: &history::Clip) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Pinned => clip.pinned,
+            Filter::Text => clip.kind == Kind::Text,
+            Filter::Links => clip.kind == Kind::Link,
+            Filter::Images => clip.kind == Kind::Image,
+            Filter::Files => clip.kind == Kind::Files,
+            Filter::Colors => clip.kind == Kind::Color,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    ClipboardHistory,
+    TogglePause,
+    ClearHistory,
+    LaunchAtLogin,
+    OpenSettings,
+    ReloadSettings,
+    SleepDisplay,
+    Quit,
+}
+
+impl Cmd {
+    const ALL: [Cmd; 8] = [
+        Cmd::ClipboardHistory,
+        Cmd::TogglePause,
+        Cmd::ClearHistory,
+        Cmd::LaunchAtLogin,
+        Cmd::OpenSettings,
+        Cmd::ReloadSettings,
+        Cmd::SleepDisplay,
+        Cmd::Quit,
+    ];
+
+    /// Extra words the command should match.
+    fn keywords(self) -> &'static str {
+        match self {
+            Cmd::ClipboardHistory => "paste copy",
+            Cmd::TogglePause => "stop start capture privacy",
+            Cmd::ClearHistory => "delete wipe erase",
+            Cmd::LaunchAtLogin => "startup boot open",
+            Cmd::OpenSettings => "preferences config hotkey",
+            Cmd::ReloadSettings => "preferences config refresh",
+            Cmd::SleepDisplay => "screen lock",
+            Cmd::Quit => "exit close",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Calc { expr: String, value: String },
+    App(usize),
+    Command(Cmd),
+    Clip(u64),
+    File(String),
+    Web(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Started,
+    HotKey(u32),
+    Menu(String),
+    Poll,
+    Query(String),
+    Key(Key, Modifiers),
+    Focused(window::Id),
+    Unfocused(window::Id),
+    Select(usize),
+    Activate(usize),
+    SetMode(Mode),
+    SetFilter(Filter),
+    Scrolled(scrollable::Viewport),
+    SearchFiles(u64),
+    Files(u64, Vec<String>),
+    Icons(Vec<(PathBuf, PathBuf)>),
+    ImageStored(Option<(String, (u32, u32))>, Option<String>),
+    Paste,
+    Pin(u64),
+    Delete(u64),
+    Copy(u64),
+    Shoot,
+    Shot(window::Screenshot),
+    Noop,
+}
+
+/// Command-line options, mostly for development and CI screenshots.
+#[derive(Default)]
+struct Args {
+    show: Option<Mode>,
+    query: String,
+    screenshot: Option<PathBuf>,
+    delay_ms: u64,
+    demo: bool,
+}
+
+fn args() -> Args {
+    let mut out = Args::default();
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--show" => out.show = Some(Mode::Launcher),
+            "--clipboard" => out.show = Some(Mode::Clipboard),
+            "--query" => out.query = it.next().unwrap_or_default(),
+            "--screenshot" => out.screenshot = it.next().map(PathBuf::from),
+            "--demo" => out.demo = true,
+            "--delay" => out.delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub struct Patina {
+    pub config: Config,
+    pub history: History,
+    pub apps: Vec<App>,
+    usage: HashMap<String, u32>,
+    clipboard: platform::Clipboard,
+    fuzzy: search::Fuzzy,
+    hotkeys: Option<GlobalHotKeyManager>,
+    registered: Vec<HotKey>,
+    launcher_key: Option<u32>,
+    clipboard_key: Option<u32>,
+    #[cfg(target_os = "macos")]
+    tray: Option<(tray_icon::TrayIcon, tray_icon::menu::CheckMenuItem)>,
+    window: Option<window::Id>,
+    pub visible: bool,
+    focused: bool,
+    pub mode: Mode,
+    pub filter: Filter,
+    pub query: String,
+    pub sections: Vec<(&'static str, Vec<Hit>)>,
+    pub selected: usize,
+    scroll_y: f32,
+    view_h: f32,
+    files: Vec<String>,
+    file_gen: u64,
+    pub previous: Option<Frontmost>,
+    pub paused: bool,
+    pub armed_clear: bool,
+    pub toast: Option<(String, Instant)>,
+    pub at_login: bool,
+    args: Args,
+}
+
+fn main() -> iced::Result {
+    iced::daemon(Patina::boot, Patina::update, Patina::view)
+        .title(|_: &Patina, _| "Patina".to_string())
+        .subscription(Patina::subscription)
+        .theme(|_: &Patina, _| iced::Theme::Dark)
+        .style(|_, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: view::TEXT })
+        .run()
+}
+
+/// Hotkey and menu-bar events arrive on their own channels; forward them into iced.
+fn external_events() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(32, async |mut out| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let hotkeys = tx.clone();
+        std::thread::spawn(move || {
+            while let Ok(e) = GlobalHotKeyEvent::receiver().recv() {
+                if e.state == HotKeyState::Pressed && hotkeys.send(Message::HotKey(e.id)).is_err() {
+                    break;
+                }
+            }
+        });
+        #[cfg(target_os = "macos")]
+        std::thread::spawn(move || {
+            while let Ok(e) = tray_icon::menu::MenuEvent::receiver().recv() {
+                if tx.send(Message::Menu(e.id.0)).is_err() {
+                    break;
+                }
+            }
+        });
+        #[cfg(not(target_os = "macos"))]
+        drop(tx);
+        while let Some(message) = rx.recv().await {
+            let _ = out.send(message).await;
+        }
+    })
+}
+
+fn load_usage(dir: &std::path::Path) -> HashMap<String, u32> {
+    std::fs::read(dir.join("usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+impl Patina {
+    fn boot() -> (Self, Task<Message>) {
+        let (config, error) = config::load();
+        let dir = config::data_dir();
+        let args = args();
+        let mut history = History::load(&dir, config.max_history);
+        if args.demo {
+            view::seed_demo(&mut history);
+        }
+        let state = Self {
+            apps: apps::scan(&dir),
+            usage: load_usage(&dir),
+            history,
+            clipboard: platform::Clipboard::new(),
+            fuzzy: search::Fuzzy::new(),
+            hotkeys: None,
+            registered: Vec::new(),
+            launcher_key: None,
+            clipboard_key: None,
+            #[cfg(target_os = "macos")]
+            tray: None,
+            window: None,
+            visible: false,
+            focused: false,
+            mode: Mode::Launcher,
+            filter: Filter::All,
+            query: String::new(),
+            sections: Vec::new(),
+            selected: 0,
+            scroll_y: 0.0,
+            view_h: 0.0,
+            files: Vec::new(),
+            file_gen: 0,
+            previous: None,
+            paused: false,
+            armed_clear: false,
+            toast: error.map(|e| (e, Instant::now() + Duration::from_secs(8))),
+            at_login: platform::launches_at_login(),
+            config,
+            args,
+        };
+        (state, Task::done(Message::Started))
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            Subscription::run(external_events),
+            iced::time::every(Duration::from_millis(400)).map(|_| Message::Poll),
+            event::listen_with(|event, _status, id| match event {
+                Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => Some(Message::Key(key, modifiers)),
+                Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
+                Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+                _ => None,
+            }),
+        ])
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        // Never log keystrokes or queries.
+        if !matches!(message, Message::Poll | Message::Scrolled(_) | Message::Key(..) | Message::Query(_)) {
+            debug(|| format!("{message:?}").chars().take(160).collect());
+        }
+        match message {
+            Message::Started => self.start(),
+            Message::HotKey(id) if Some(id) == self.launcher_key => self.toggle(Mode::Launcher),
+            Message::HotKey(id) if Some(id) == self.clipboard_key => self.toggle(Mode::Clipboard),
+            Message::HotKey(_) => Task::none(),
+            Message::Menu(id) => match id.as_str() {
+                "launcher" => self.show(Mode::Launcher),
+                "clipboard" => self.show(Mode::Clipboard),
+                "pause" => {
+                    self.set_paused(!self.paused);
+                    Task::none()
+                }
+                "settings" => self.run_command(Cmd::OpenSettings),
+                "quit" => iced::exit(),
+                _ => Task::none(),
+            },
+            Message::Poll => self.poll(),
+            Message::Query(query) => {
+                self.query = query;
+                self.selected = 0;
+                self.armed_clear = false;
+                self.files.clear();
+                self.refresh();
+                let scroll = operation::snap_to(LIST_ID, scrollable::RelativeOffset::START);
+                if self.mode == Mode::Launcher && self.config.file_search && self.query.trim().chars().count() >= 2 {
+                    self.file_gen += 1;
+                    let generation = self.file_gen;
+                    let wait = Task::perform(tokio::time::sleep(Duration::from_millis(160)), move |_| Message::SearchFiles(generation));
+                    return Task::batch([scroll, wait]);
+                }
+                scroll
+            }
+            Message::SearchFiles(generation) if generation == self.file_gen => {
+                let query = self.query.trim().to_string();
+                Task::perform(tokio::task::spawn_blocking(move || platform::find_files(&query)), move |found| {
+                    Message::Files(generation, found.unwrap_or_default())
+                })
+            }
+            Message::SearchFiles(_) => Task::none(),
+            Message::Files(generation, found) => {
+                if generation == self.file_gen && self.visible {
+                    self.files = search::rank_files(found, self.query.trim(), 5);
+                    self.refresh();
+                }
+                Task::none()
+            }
+            Message::Key(key, modifiers) => self.key(key, modifiers),
+            Message::Focused(_) => {
+                self.focused = self.visible;
+                Task::none()
+            }
+            // Hide when the panel loses focus, but only after it really had it: some window
+            // systems report "unfocused" while the window is still being shown.
+            Message::Unfocused(id) if Some(id) == self.window && self.focused && self.args.screenshot.is_none() => self.hide(false),
+            Message::Unfocused(_) => Task::none(),
+            Message::Select(i) => {
+                self.selected = i;
+                self.armed_clear = false;
+                Task::none()
+            }
+            Message::Activate(i) => self.activate(i, false),
+            Message::SetMode(mode) => self.switch_mode(mode),
+            Message::SetFilter(filter) => {
+                self.filter = filter;
+                self.selected = 0;
+                self.refresh();
+                operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)
+            }
+            Message::Scrolled(viewport) => {
+                self.scroll_y = viewport.absolute_offset().y;
+                self.view_h = viewport.bounds().height;
+                Task::none()
+            }
+            Message::Icons(icons) => {
+                let icons: HashMap<PathBuf, PathBuf> = icons.into_iter().collect();
+                for app in &mut self.apps {
+                    if let Some(icon) = icons.get(&app.path) {
+                        app.icon = Some(icon.clone());
+                    }
+                }
+                Task::none()
+            }
+            Message::ImageStored(Some((key, size)), app) => {
+                self.history.add_image(key, size, app);
+                self.history.save();
+                self.refresh();
+                Task::none()
+            }
+            Message::ImageStored(None, _) => Task::none(),
+            Message::Paste => {
+                platform::post_paste();
+                Task::none()
+            }
+            Message::Pin(id) => {
+                self.history.toggle_pin(id);
+                self.history.save();
+                self.refresh();
+                Task::none()
+            }
+            Message::Delete(id) => {
+                self.history.delete(id);
+                self.history.save();
+                self.refresh();
+                Task::none()
+            }
+            Message::Copy(id) => self.use_clip(id, true),
+            Message::Shoot => match self.window {
+                Some(id) => window::screenshot(id).map(Message::Shot),
+                None => iced::exit(),
+            },
+            Message::Shot(shot) => {
+                if let Some(path) = &self.args.screenshot {
+                    let (w, h) = (shot.size.width, shot.size.height);
+                    if let Some(img) = image::RgbaImage::from_raw(w, h, shot.rgba.to_vec()) {
+                        let _ = img.save(path);
+                        println!("PATINA_SHOT {} {w}x{h}", path.display());
+                    }
+                }
+                iced::exit()
+            }
+            Message::Noop => Task::none(),
+        }
+    }
+
+    fn start(&mut self) -> Task<Message> {
+        platform::init_app();
+        self.register_hotkeys();
+        #[cfg(target_os = "macos")]
+        {
+            self.tray = view::make_tray(&self.config);
+        }
+        let apps = self.apps.clone();
+        let dir = self.history.dir.clone();
+        let icons = Task::perform(tokio::task::spawn_blocking(move || apps::build_icons(apps, dir)), |r| {
+            Message::Icons(r.unwrap_or_default())
+        });
+        // Create the panel hidden now so the first hotkey press is instant.
+        let (id, open) = window::open(view::window_settings(false));
+        self.window = Some(id);
+        let tune = window::run(id, |w| {
+            if let Ok(handle) = w.window_handle() {
+                platform::tune_window(handle.as_raw());
+            }
+        })
+        .discard();
+        let mut setup = open.discard().chain(tune);
+        if let Some(mode) = self.args.show {
+            let query = self.args.query.clone();
+            setup = setup.chain(self.show(mode)).chain(Task::done(Message::Query(query)));
+            if self.args.screenshot.is_some() {
+                setup = setup.chain(Task::perform(tokio::time::sleep(Duration::from_millis(self.args.delay_ms.max(2500))), |_| Message::Shoot));
+            }
+        }
+        Task::batch([icons, setup])
+    }
+
+    fn register_hotkeys(&mut self) {
+        if self.hotkeys.is_none() {
+            self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("patina: global hotkeys unavailable: {e}")).ok();
+        }
+        let Some(manager) = &self.hotkeys else { return };
+        let _ = manager.unregister_all(&self.registered);
+        self.registered.clear();
+        let mut errors = Vec::new();
+        for (spec, slot) in [
+            (&self.config.launcher_hotkey, &mut self.launcher_key),
+            (&self.config.clipboard_hotkey, &mut self.clipboard_key),
+        ] {
+            *slot = None;
+            match spec.parse::<HotKey>() {
+                Ok(hotkey) => match manager.register(hotkey) {
+                    Ok(()) => {
+                        *slot = Some(hotkey.id());
+                        self.registered.push(hotkey);
+                    }
+                    Err(e) => errors.push(format!("{spec}: {e}")),
+                },
+                Err(e) => errors.push(format!("{spec}: {e}")),
+            }
+        }
+        if !errors.is_empty() {
+            let text = format!("Hotkey problem: {}", errors.join("; "));
+            eprintln!("patina: {text}");
+            self.toast = Some((text, Instant::now() + Duration::from_secs(8)));
+        }
+    }
+
+    fn poll(&mut self) -> Task<Message> {
+        if self.toast.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
+            self.toast = None;
+        }
+        let Some(copied) = self.clipboard.poll() else { return Task::none() };
+        let ignored = copied.app_id.as_ref().is_some_and(|id| self.config.ignore_apps.iter().any(|x| x == id));
+        if self.paused || copied.concealed || ignored {
+            return Task::none();
+        }
+        let app = copied.app_name;
+        let changed = match copied.content {
+            Content::Text(text) => self.history.add_text(text, app),
+            Content::Files(paths) => self.history.add_files(paths, app),
+            Content::Image(bytes) => {
+                if !self.config.capture_images {
+                    return Task::none();
+                }
+                let dir = self.history.dir.clone();
+                let max = self.config.max_image_mb * 1024 * 1024;
+                return Task::perform(tokio::task::spawn_blocking(move || history::store_image(&dir, &bytes, max)), move |r| {
+                    Message::ImageStored(r.ok().flatten(), app.clone())
+                });
+            }
+        };
+        if changed {
+            self.history.save();
+            self.refresh();
+        }
+        Task::none()
+    }
+
+    fn toggle(&mut self, mode: Mode) -> Task<Message> {
+        if self.visible && self.mode == mode { self.hide(true) } else { self.show(mode) }
+    }
+
+    fn show(&mut self, mode: Mode) -> Task<Message> {
+        let Some(id) = self.window else { return Task::none() };
+        if !self.visible {
+            self.previous = platform::frontmost();
+            self.query.clear();
+            self.toast = self.toast.take().filter(|(_, until)| Instant::now() < *until);
+        }
+        self.visible = true;
+        self.mode = mode;
+        self.filter = Filter::All;
+        self.selected = 0;
+        self.armed_clear = false;
+        self.files.clear();
+        self.at_login = platform::launches_at_login();
+        self.refresh();
+        platform::activate_self();
+        let place = match platform::panel_origin(WIDTH, HEIGHT) {
+            Some((x, y)) => window::move_to(id, Point::new(x, y)),
+            None => Task::none(),
+        };
+        place
+            .chain(window::set_mode(id, window::Mode::Windowed))
+            .chain(window::gain_focus(id))
+            .chain(operation::focus(QUERY_ID))
+            .chain(operation::snap_to(LIST_ID, scrollable::RelativeOffset::START))
+    }
+
+    /// Hides the panel. `restore` hands focus back to the previous app (Escape, paste).
+    fn hide(&mut self, restore: bool) -> Task<Message> {
+        debug(|| format!("hide restore={restore} visible={}", self.visible));
+        if !self.visible {
+            return Task::none();
+        }
+        self.visible = false;
+        self.focused = false;
+        self.armed_clear = false;
+        let previous = self.previous.take();
+        if restore {
+            platform::restore_focus(previous.as_ref());
+        }
+        match self.window {
+            Some(id) => window::set_mode(id, window::Mode::Hidden),
+            None => Task::none(),
+        }
+    }
+
+    fn switch_mode(&mut self, mode: Mode) -> Task<Message> {
+        self.mode = mode;
+        self.filter = Filter::All;
+        self.selected = 0;
+        self.refresh();
+        Task::batch([operation::focus(QUERY_ID), operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)])
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        #[cfg(target_os = "macos")]
+        if let Some((_, item)) = &self.tray {
+            item.set_checked(paused);
+        }
+    }
+
+    pub fn hits(&self) -> impl Iterator<Item = &Hit> {
+        self.sections.iter().flat_map(|(_, hits)| hits.iter())
+    }
+
+    pub fn hit(&self, i: usize) -> Option<&Hit> {
+        self.hits().nth(i)
+    }
+
+    fn refresh(&mut self) {
+        self.sections = match self.mode {
+            Mode::Launcher => self.launcher_results(),
+            Mode::Clipboard => self.clipboard_results(),
+        };
+        self.sections.retain(|(_, hits)| !hits.is_empty());
+        let count = self.hits().count();
+        self.selected = self.selected.min(count.saturating_sub(1));
+    }
+
+    fn launcher_results(&mut self) -> Vec<(&'static str, Vec<Hit>)> {
+        let query = self.query.trim().to_string();
+        if query.is_empty() {
+            let mut used: Vec<usize> = (0..self.apps.len()).filter(|&i| self.uses(i) > 0).collect();
+            used.sort_by_key(|&i| std::cmp::Reverse(self.uses(i)));
+            let mut suggestions: Vec<Hit> = used.into_iter().take(5).map(Hit::App).collect();
+            suggestions.push(Hit::Command(Cmd::ClipboardHistory));
+            let recent = self.history.clips.iter().take(4).map(|c| Hit::Clip(c.id)).collect();
+            return vec![("Suggestions", suggestions), ("Recent Clipboard", recent)];
+        }
+        let mut sections = Vec::new();
+        if let Some(value) = calc::eval(&query) {
+            sections.push(("Calculator", vec![Hit::Calc { expr: query.clone(), value: calc::format(value) }]));
+        }
+        let apps = search::apps(&mut self.fuzzy, &self.apps, &self.usage, &query, 8);
+        sections.push(("Applications", apps.into_iter().map(Hit::App).collect()));
+        // Commands match on word prefixes ("clip hist", "set"), not loose fuzzy subsequences.
+        let words = search::words(&query);
+        let commands: Vec<Hit> = Cmd::ALL
+            .into_iter()
+            .filter(|c| cfg!(target_os = "macos") || !matches!(c, Cmd::LaunchAtLogin | Cmd::SleepDisplay))
+            .filter(|c| {
+                let hay = format!("{} {}", view::command_title(self, *c), c.keywords()).to_lowercase();
+                words.iter().all(|w| hay.split_whitespace().any(|h| h.starts_with(w.as_str())))
+            })
+            .take(3)
+            .map(Hit::Command)
+            .collect();
+        sections.push(("Commands", commands));
+        let clips = if query.chars().count() >= 2 {
+            self.history.clips.iter().filter(|c| search::clip_matches(c, &words)).take(4).map(|c| Hit::Clip(c.id)).collect()
+        } else {
+            Vec::new()
+        };
+        sections.push(("Clipboard", clips));
+        sections.push(("Files", self.files.iter().cloned().map(Hit::File).collect()));
+        sections.push(("Web", vec![Hit::Web(query)]));
+        sections
+    }
+
+    fn clipboard_results(&self) -> Vec<(&'static str, Vec<Hit>)> {
+        let words = search::words(&self.query);
+        let matching = |pinned: bool| -> Vec<Hit> {
+            self.history
+                .clips
+                .iter()
+                .filter(|c| c.pinned == pinned && self.filter.accepts(c) && search::clip_matches(c, &words))
+                .map(|c| Hit::Clip(c.id))
+                .collect()
+        };
+        vec![("Pinned", matching(true)), ("History", matching(false))]
+    }
+
+    fn uses(&self, app: usize) -> u32 {
+        self.usage.get(&*self.apps[app].path.to_string_lossy()).copied().unwrap_or(0)
+    }
+
+    fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
+        if !self.visible {
+            return Task::none();
+        }
+        let count = self.hits().count();
+        let step = |me: &mut Self, delta: isize| {
+            if count > 0 {
+                me.selected = (me.selected as isize + delta).clamp(0, count as isize - 1) as usize;
+                me.armed_clear = false;
+            }
+            me.scroll_into_view()
+        };
+        let char_key = match &key {
+            Key::Character(c) => Some(c.to_lowercase()),
+            _ => None,
+        };
+        match (key, char_key.as_deref()) {
+            (Key::Named(Named::Escape), _) => {
+                if self.query.is_empty() {
+                    self.hide(true)
+                } else {
+                    self.update(Message::Query(String::new()))
+                }
+            }
+            (Key::Named(Named::ArrowDown), _) => step(self, 1),
+            (Key::Named(Named::ArrowUp), _) => step(self, -1),
+            (Key::Named(Named::PageDown), _) => step(self, 8),
+            (Key::Named(Named::PageUp), _) => step(self, -8),
+            (_, Some("n" | "j")) if mods.control() => step(self, 1),
+            (_, Some("p" | "k")) if mods.control() => step(self, -1),
+            (Key::Named(Named::Enter), _) => self.activate(self.selected, mods.command()),
+            (Key::Named(Named::Tab), _) => {
+                let other = if self.mode == Mode::Launcher { Mode::Clipboard } else { Mode::Launcher };
+                self.switch_mode(other)
+            }
+            (_, Some(d)) if mods.command() && d.len() == 1 && ("1"..="9").contains(&d) => {
+                let index = d.parse::<usize>().unwrap() - 1;
+                self.activate(index, false)
+            }
+            (_, Some("p")) if mods.command() => match self.hit(self.selected) {
+                Some(Hit::Clip(id)) => self.update(Message::Pin(*id)),
+                _ => Task::none(),
+            },
+            (_, Some("x")) if mods.control() => match self.hit(self.selected) {
+                Some(Hit::Clip(id)) => self.update(Message::Delete(*id)),
+                _ => Task::none(),
+            },
+            (_, Some(",")) if mods.command() => self.run_command(Cmd::OpenSettings),
+            (_, Some("[" | "]")) if mods.command() && self.mode == Mode::Clipboard => {
+                let i = Filter::ALL.iter().position(|f| *f == self.filter).unwrap_or(0) as isize;
+                let delta = if char_key.as_deref() == Some("]") { 1 } else { -1 };
+                let next = Filter::ALL[(i + delta).rem_euclid(Filter::ALL.len() as isize) as usize];
+                self.update(Message::SetFilter(next))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Keeps the selected row inside the scrolled viewport.
+    fn scroll_into_view(&self) -> Task<Message> {
+        let mut y = LIST_PAD;
+        let mut index = 0;
+        for (_, hits) in &self.sections {
+            y += HEADER_H;
+            for _ in hits {
+                if index == self.selected {
+                    let (top, bottom) = (y, y + ROW_H);
+                    let fallback = if self.mode == Mode::Launcher { HEIGHT - 98.0 } else { HEIGHT - 137.0 };
+                    let height = if self.view_h > 0.0 { self.view_h } else { fallback };
+                    let target = if top - HEADER_H < self.scroll_y {
+                        Some((top - HEADER_H - LIST_PAD).max(0.0))
+                    } else if bottom > self.scroll_y + height {
+                        Some(bottom - height + LIST_PAD)
+                    } else {
+                        None
+                    };
+                    return match target {
+                        Some(y) => operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x: 0.0, y }),
+                        None => Task::none(),
+                    };
+                }
+                y += ROW_H;
+                index += 1;
+            }
+        }
+        Task::none()
+    }
+
+    fn activate(&mut self, index: usize, alternate: bool) -> Task<Message> {
+        let Some(hit) = self.hit(index).cloned() else { return Task::none() };
+        self.selected = index;
+        match hit {
+            Hit::Calc { value, .. } => {
+                self.clipboard.write_text(&value);
+                self.history.add_text(value, Some("Patina".into()));
+                self.history.save();
+                self.hide(true)
+            }
+            Hit::App(i) => {
+                let app = &self.apps[i];
+                if alternate {
+                    platform::reveal(&app.path.to_string_lossy());
+                } else {
+                    platform::launch_app(app);
+                    *self.usage.entry(app.path.to_string_lossy().into_owned()).or_default() += 1;
+                    if let Ok(json) = serde_json::to_vec(&self.usage) {
+                        let _ = std::fs::write(self.history.dir.join("usage.json"), json);
+                    }
+                }
+                self.hide(false)
+            }
+            Hit::Command(cmd) => self.run_command(cmd),
+            Hit::Clip(id) => self.use_clip(id, alternate),
+            Hit::File(path) => {
+                if alternate { platform::reveal(&path) } else { platform::open(&path) }
+                self.hide(false)
+            }
+            Hit::Web(query) => {
+                let encoded: String = query
+                    .bytes()
+                    .map(|b| match b {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                        b' ' => "+".to_string(),
+                        _ => format!("%{b:02X}"),
+                    })
+                    .collect();
+                platform::open(&self.config.search_url.replace("{query}", &encoded));
+                self.hide(false)
+            }
+        }
+    }
+
+    /// Puts a clip on the clipboard and, unless `copy_only`, pastes it into the previous app.
+    fn use_clip(&mut self, id: u64, copy_only: bool) -> Task<Message> {
+        let Some(clip) = self.history.get(id).cloned() else { return Task::none() };
+        match clip.kind {
+            Kind::Image => {
+                let Some(bytes) = clip.image.as_ref().and_then(|k| std::fs::read(self.history.image_path(k)).ok()) else {
+                    self.toast = Some(("That image file is gone".into(), Instant::now() + Duration::from_secs(3)));
+                    return Task::none();
+                };
+                self.clipboard.write_image(&bytes);
+            }
+            Kind::Files => self.clipboard.write_files(&clip.text.lines().map(String::from).collect::<Vec<_>>()),
+            _ => self.clipboard.write_text(&clip.text),
+        }
+        self.history.touch(id);
+        self.history.save();
+        let hide = self.hide(true);
+        if copy_only || !self.config.paste_on_enter {
+            return hide;
+        }
+        if !platform::accessibility_trusted(false) {
+            // Shows macOS's permission prompt once; the clip is already copied meanwhile.
+            platform::accessibility_trusted(true);
+            return hide;
+        }
+        hide.chain(Task::perform(tokio::time::sleep(Duration::from_millis(120)), |_| Message::Paste))
+    }
+
+    fn run_command(&mut self, cmd: Cmd) -> Task<Message> {
+        match cmd {
+            Cmd::ClipboardHistory => {
+                self.query.clear();
+                if self.visible { self.switch_mode(Mode::Clipboard) } else { self.show(Mode::Clipboard) }
+            }
+            Cmd::TogglePause => {
+                self.set_paused(!self.paused);
+                self.refresh();
+                Task::none()
+            }
+            Cmd::ClearHistory => {
+                if !self.armed_clear {
+                    self.armed_clear = true;
+                    return Task::none();
+                }
+                self.armed_clear = false;
+                let removed = self.history.clear_unpinned();
+                self.history.save();
+                self.toast = Some((format!("Cleared {removed} items"), Instant::now() + Duration::from_secs(3)));
+                self.refresh();
+                Task::none()
+            }
+            Cmd::LaunchAtLogin => {
+                platform::launch_at_login(!self.at_login);
+                self.at_login = platform::launches_at_login();
+                self.refresh();
+                Task::none()
+            }
+            Cmd::OpenSettings => {
+                platform::edit_text_file(&config::path().to_string_lossy());
+                self.hide(false)
+            }
+            Cmd::ReloadSettings => {
+                let (config, error) = config::load();
+                self.config = config;
+                self.history.max = self.config.max_history;
+                self.toast = Some((error.unwrap_or_else(|| "Settings reloaded".into()), Instant::now() + Duration::from_secs(4)));
+                self.register_hotkeys();
+                self.refresh();
+                Task::none()
+            }
+            Cmd::SleepDisplay => {
+                let hide = self.hide(true);
+                platform::sleep_display();
+                hide
+            }
+            Cmd::Quit => iced::exit(),
+        }
+    }
+}

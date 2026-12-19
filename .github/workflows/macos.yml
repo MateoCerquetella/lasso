@@ -1,0 +1,54 @@
+name: macOS build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Unit tests
+        run: cargo test
+
+      - name: Build universal Patina.app
+        run: tools/bundle.sh
+
+      - name: Smoke test on real macOS
+        run: tools/smoke-macos.sh dist/Patina.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Patina-macOS-universal
+          path: dist/Patina.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/Patina.zip \
+            --title "Patina $GITHUB_REF_NAME" \
+            --notes "Universal build for Apple silicon and Intel Macs (macOS 11+). Not notarized: the first time, right-click Patina.app and choose Open."

@@ -1,0 +1,34 @@
+[package]
+name = "patina"
+version = "0.1.0"
+edition = "2024"
+description = "A fast launcher and clipboard history for macOS, written in Rust."
+license = "MIT"
+
+[dependencies]
+iced = { version = "0.14", features = ["tokio", "image"] }
+global-hotkey = "0.11"
+nucleo-matcher = "0.3"
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+tokio = { version = "1", features = ["time", "sync", "rt"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.28"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+core-graphics = "0.25"
+core-foundation = "0.10"
+plist = "1"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+arboard = "3.7"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
