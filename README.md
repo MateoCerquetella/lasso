@@ -10,6 +10,9 @@ One floating panel, two modes:
 - **Clipboard** (`⇧⌘V`): everything you copied (text, links, images, files and colors), searchable, with a preview, pins and one-key paste back into the app you came from.
 
 <p align="center"><img src="assets/screens/clipboard.png" width="620" alt="Clipboard history with preview"></p>
+<p align="center"><img src="assets/screens/launcher.png" width="620" alt="Launcher: apps, clipboard and Spotlight files"></p>
+
+<sub>Screenshots from the CI run on macOS 15.</sub>
 
 ## Features
 

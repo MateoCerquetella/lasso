@@ -63,7 +63,10 @@ impl Clipboard {
             Content::Image(data.to_vec())
         };
 
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication();
+        // Copies made while Patina itself is in front (e.g. from a script) have no real source app.
+        let app = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .filter(|a| a.processIdentifier() != std::process::id() as i32);
         Some(Copied {
             content,
             app_name: app.as_ref().and_then(|a| a.localizedName()).map(|s| s.to_string()),

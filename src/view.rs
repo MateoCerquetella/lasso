@@ -365,7 +365,10 @@ pub fn command_title(state: &Patina, cmd: Cmd) -> String {
 
 fn command_subtitle(state: &Patina, cmd: Cmd) -> String {
     match cmd {
-        Cmd::ClipboardHistory => format!("{} items  ·  {}", state.history.clips.len(), pretty_hotkey(&state.config.clipboard_hotkey)),
+        Cmd::ClipboardHistory => {
+            let n = state.history.clips.len();
+            format!("{n} item{}  ·  {}", if n == 1 { "" } else { "s" }, pretty_hotkey(&state.config.clipboard_hotkey))
+        }
         Cmd::TogglePause if state.paused => "New copies are not being recorded".into(),
         Cmd::TogglePause => "Stop recording new copies for a while".into(),
         Cmd::ClearHistory if state.armed_clear => {
