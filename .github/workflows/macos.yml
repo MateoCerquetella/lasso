@@ -27,16 +27,16 @@ jobs:
       - name: Unit tests
         run: cargo test
 
-      - name: Build universal Echo.app
+      - name: Build universal Lasso.app
         run: tools/bundle.sh
 
       - name: Smoke test on real macOS
-        run: tools/smoke-macos.sh dist/Echo.app
+        run: tools/smoke-macos.sh dist/Lasso.app
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Echo-macOS-universal
-          path: dist/Echo.zip
+          name: Lasso-macOS-universal
+          path: dist/Lasso.zip
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -49,6 +49,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/Echo.zip \
-            --title "Echo $GITHUB_REF_NAME" \
-            --notes "Universal build for Apple silicon and Intel Macs (macOS 11+). Not notarized: the first time, right-click Echo.app and choose Open."
+          gh release create "$GITHUB_REF_NAME" dist/Lasso.zip \
+            --title "Lasso $GITHUB_REF_NAME" \
+            --notes "Universal build for Apple silicon and Intel Macs (macOS 11+). Not notarized: the first time, right-click Lasso.app and choose Open."

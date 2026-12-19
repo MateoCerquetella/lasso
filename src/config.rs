@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 /// The default config file, written on first launch. It doubles as documentation.
-const TEMPLATE: &str = r#"# Echo settings. Edit, then run "Reload Settings" from the launcher.
+const TEMPLATE: &str = r#"# Lasso settings. Edit, then run "Reload Settings" from the launcher.
 
 # Hotkeys: modifiers are cmd, alt (option), ctrl, shift. Keys: Space, KeyV, Digit1, F5...
 # Modifiers alone (like "cmd+alt") mean: tap them together and let go, no other key.
@@ -19,7 +19,7 @@ capture_images = true
 max_image_mb = 25
 
 # Enter pastes into the app you came from. Needs Accessibility permission;
-# without it Echo only copies.
+# without it Lasso only copies.
 paste_on_enter = true
 
 # Show Spotlight file matches in the launcher.
@@ -78,31 +78,32 @@ impl Default for Config {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ECHO_HOME") {
+    if let Some(dir) = std::env::var_os("LASSO_HOME") {
         return PathBuf::from(dir);
     }
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Echo")
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Lasso")
 }
 
 pub fn path() -> PathBuf {
     data_dir().join("config.toml")
 }
 
-/// Moves data from the app's old name (Patina) and switches untouched old default hotkeys
-/// to the new ones (⌘Space, ⌘⌥ tap).
+/// Moves data from the app's old names (Echo, then Patina) and switches untouched old
+/// default hotkeys to the current ones (⌘Space, ⌘⌥ tap).
 pub fn migrate_legacy() {
     let Some(base) = dirs::data_dir() else { return };
-    let (old, new) = (base.join("Patina"), data_dir());
-    if std::env::var_os("ECHO_HOME").is_some() || new.exists() || !old.exists() {
+    let new = data_dir();
+    if std::env::var_os("LASSO_HOME").is_some() || new.exists() {
         return;
     }
-    if std::fs::rename(&old, &new).is_ok() {
-        if let Ok(text) = std::fs::read_to_string(path()) {
-            let text = text
-                .replace("launcher_hotkey = \"alt+Space\"", "launcher_hotkey = \"cmd+Space\"")
-                .replace("clipboard_hotkey = \"cmd+shift+KeyV\"", "clipboard_hotkey = \"cmd+alt\"");
-            let _ = std::fs::write(path(), text);
-        }
+    let Some(old) = ["Echo", "Patina"].into_iter().map(|name| base.join(name)).find(|dir| dir.exists()) else { return };
+    if std::fs::rename(&old, &new).is_ok()
+        && let Ok(text) = std::fs::read_to_string(path())
+    {
+        let text = text
+            .replace("launcher_hotkey = \"alt+Space\"", "launcher_hotkey = \"cmd+Space\"")
+            .replace("clipboard_hotkey = \"cmd+shift+KeyV\"", "clipboard_hotkey = \"cmd+alt\"");
+        let _ = std::fs::write(path(), text);
     }
 }
 

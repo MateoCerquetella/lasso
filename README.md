@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/icon.png" width="128" alt="Echo icon"></p>
+<p align="center"><img src="assets/icon.png" width="128" alt="Lasso icon"></p>
 
-# Echo
+# Lasso
 
 A fast launcher and clipboard history for macOS, written in Rust.
 
@@ -20,7 +20,7 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 - **Paste where you were**: `↵` puts the clip back on the clipboard, returns to the previous app and presses `⌘V` for you. `⌘↵` only copies.
 - **Search and filter**: type to filter (all words must match the text or the source app), or use the pills (★ pinned, All, Text, Links, Images, Files, Colors; empty ones hide). `⌘[` / `⌘]` cycles them.
 - **Pins**: `⌘P` keeps a clip forever. The history limit only drops unpinned clips.
-- **Privacy**: everything stays in `~/Library/Application Support/Echo`, with nothing uploaded. Copies that password managers mark as concealed or transient ([nspasteboard.org](http://nspasteboard.org) types) are never stored. You can list apps to ignore and pause capture from the menu bar.
+- **Privacy**: everything stays in `~/Library/Application Support/Lasso`, with nothing uploaded. Copies that password managers mark as concealed or transient ([nspasteboard.org](http://nspasteboard.org) types) are never stored. You can list apps to ignore and pause capture from the menu bar.
 - **Launcher**: fuzzy app search that learns which apps you open most, Spotlight file results, a calculator (`(12+30)*2.5`, `sqrt(2)`, `2^10`), commands (pause capture, clear history, launch at login, sleep display, settings) and a web search fallback.
 - **Notch shelf**: drops from the top of the screen under your mouse, works over full-screen apps and on every Space, and hides when you click away. It's a menu-bar app with no Dock icon.
 - **Fast**: the strip only builds the cards you can see, search runs on text prepared once, the history is written in the background, and paste fires as soon as your app is back in front. See [Speed](#speed).
@@ -28,14 +28,14 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 
 ## Install
 
-1. Download `Echo.zip` from the [latest release](../../releases) (universal: Apple silicon and Intel, macOS 11+), unzip it and move `Echo.app` to Applications.
-2. Echo is not notarized, so the first time right-click it and choose **Open**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Echo.app`.
-3. Give `⌘Space` to Echo: System Settings → Keyboard → Keyboard Shortcuts → Spotlight → turn off **Show Spotlight search**.
-4. Allow **Accessibility** when macOS asks (System Settings → Privacy & Security → Accessibility). Echo uses it to notice the `⌘⌥` tap in other apps and to press `⌘V` for you. Without it, `↵` copies and you paste yourself.
+1. Download `Lasso.zip` from the [latest release](../../releases) (universal: Apple silicon and Intel, macOS 11+), unzip it and move `Lasso.app` to Applications.
+2. Lasso is not notarized, so the first time right-click it and choose **Open**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/Lasso.app`.
+3. Give `⌘Space` to Lasso: System Settings → Keyboard → Keyboard Shortcuts → Spotlight → turn off **Show Spotlight search**.
+4. Allow **Accessibility** when macOS asks (System Settings → Privacy & Security → Accessibility). Lasso uses it to notice the `⌘⌥` tap in other apps and to press `⌘V` for you. Without it, `↵` copies and you paste yourself.
 
-Updating from Patina (the old name)? Your history and settings move over automatically on first launch.
+Coming from Echo or Patina (the old names)? Delete the old app. Lasso moves your history, settings and launch-at-login over on first launch; allow Lasso in Accessibility again.
 
-Ad-hoc signed builds get a new identity each time, so after installing a new build, toggle Echo off and on again in the Accessibility list.
+Ad-hoc signed builds get a new identity each time, so after installing a new build, toggle Lasso off and on again in the Accessibility list.
 
 ## Settings
 
@@ -58,10 +58,10 @@ ignore_apps = ["com.apple.keychainaccess", "com.1password.1password"]
 Needs Rust (via [rustup](https://rustup.rs)) and the Xcode command line tools.
 
 ```sh
-tools/bundle.sh                                   # universal dist/Echo.app + dist/Echo.zip
+tools/bundle.sh                                   # universal dist/Lasso.app + dist/Lasso.zip
 TARGETS=x86_64-apple-darwin tools/bundle.sh       # Intel only (faster)
 cargo run -- --show                               # run unbundled, open the launcher right away
-ECHO_DEBUG=1 cargo run                          # log panel and focus events
+LASSO_DEBUG=1 cargo run                          # log panel and focus events
 ```
 
 `cargo test` runs the unit tests (calculator, history, ranking, config, labels). CI builds the universal app on every push, runs it on a real macOS runner and uploads screenshots. On Linux the UI and clipboard logic also run, for development: `tools/e2e-linux.sh` drives the app headlessly in Xvfb.

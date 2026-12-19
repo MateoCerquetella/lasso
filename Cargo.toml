@@ -1,16 +1,16 @@
 [package]
-name = "echo"
-version = "0.4.0"
+name = "lasso"
+version = "0.5.0"
 edition = "2024"
 description = "A fast launcher and clipboard history for macOS, written in Rust."
 license = "MIT"
 
 [[bin]]
-name = "Echo"
+name = "Lasso"
 path = "src/main.rs"
 
 [dependencies]
-# Only what Echo uses: GPU renderer with a software fallback, tokio, PNG/JPEG/TIFF images, SVG icons.
+# Only what Lasso uses: GPU renderer with a software fallback, tokio, PNG/JPEG/TIFF images, SVG icons.
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "tokio", "image-without-codecs", "svg"] }
 global-hotkey = "0.11"
 nucleo-matcher = "0.3"

@@ -672,34 +672,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
-name = "echo"
-version = "0.4.0"
-dependencies = [
- "arboard",
- "block2 0.6.2",
- "core-foundation 0.10.1",
- "core-graphics 0.25.0",
- "dirs",
- "global-hotkey",
- "iced",
- "iced_core",
- "iced_graphics",
- "iced_runtime",
- "image",
- "libc",
- "nucleo-matcher",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "plist",
- "serde",
- "serde_json",
- "tokio",
- "toml",
- "tray-icon",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1741,6 +1713,34 @@ dependencies = [
  "arrayvec",
  "euclid",
  "smallvec",
+]
+
+[[package]]
+name = "lasso"
+version = "0.5.0"
+dependencies = [
+ "arboard",
+ "block2 0.6.2",
+ "core-foundation 0.10.1",
+ "core-graphics 0.25.0",
+ "dirs",
+ "global-hotkey",
+ "iced",
+ "iced_core",
+ "iced_graphics",
+ "iced_runtime",
+ "image",
+ "libc",
+ "nucleo-matcher",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "plist",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "tray-icon",
 ]
 
 [[package]]

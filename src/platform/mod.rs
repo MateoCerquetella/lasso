@@ -28,7 +28,7 @@ pub struct Copied {
     pub concealed: bool,
 }
 
-/// The app that was in front when Echo opened, so focus and pastes go back to it.
+/// The app that was in front when Lasso opened, so focus and pastes go back to it.
 #[derive(Clone, Debug)]
 pub struct Frontmost {
     pub name: String,

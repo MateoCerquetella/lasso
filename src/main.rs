@@ -1,4 +1,4 @@
-//! Echo: a launcher and clipboard history for macOS.
+//! Lasso: a launcher and clipboard history for macOS.
 
 mod apps;
 #[cfg(test)]
@@ -31,11 +31,11 @@ pub const LIST_PAD: f32 = 6.0;
 pub const QUERY_ID: &str = "query";
 pub const LIST_ID: &str = "list";
 
-/// `ECHO_DEBUG=1 echo` logs panel and focus events to stderr.
+/// `LASSO_DEBUG=1 lasso` logs panel and focus events to stderr.
 fn debug(what: impl FnOnce() -> String) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("ECHO_DEBUG").is_some()) {
-        eprintln!("echo: {}", what());
+    if *ON.get_or_init(|| std::env::var_os("LASSO_DEBUG").is_some()) {
+        eprintln!("lasso: {}", what());
     }
 }
 
@@ -137,7 +137,7 @@ pub enum Hit {
 pub enum Message {
     Started,
     HotKey(u32),
-    /// A modifier-only hotkey fired; the index points into `Echo::taps`.
+    /// A modifier-only hotkey fired; the index points into `Lasso::taps`.
     Tap(usize),
     Menu(String),
     /// A command from a header button.
@@ -195,7 +195,7 @@ fn args() -> Args {
     out
 }
 
-pub struct Echo {
+pub struct Lasso {
     pub config: Config,
     pub history: History,
     pub apps: Vec<App>,
@@ -245,10 +245,10 @@ pub struct Echo {
 }
 
 fn main() -> iced::Result {
-    let mut daemon = iced::daemon(Echo::boot, Echo::update, Echo::view)
-        .title(|_: &Echo, _| "Echo".to_string())
-        .subscription(Echo::subscription)
-        .theme(|_: &Echo, _| iced::Theme::Dark)
+    let mut daemon = iced::daemon(Lasso::boot, Lasso::update, Lasso::view)
+        .title(|_: &Lasso, _| "Lasso".to_string())
+        .subscription(Lasso::subscription)
+        .theme(|_: &Lasso, _| iced::Theme::Dark)
         .style(|_, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: view::TEXT })
         .default_font(view::FONT);
     for font in view::FONTS {
@@ -306,7 +306,7 @@ fn load_usage(dir: &std::path::Path) -> HashMap<String, u32> {
     std::fs::read(dir.join("usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-impl Echo {
+impl Lasso {
     fn boot() -> (Self, Task<Message>) {
         config::migrate_legacy();
         let (config, error) = config::load();
@@ -531,7 +531,7 @@ impl Echo {
                     let (w, h) = (shot.size.width, shot.size.height);
                     if let Some(img) = image::RgbaImage::from_raw(w, h, shot.rgba.to_vec()) {
                         let _ = img.save(path);
-                        println!("ECHO_SHOT {} {w}x{h}", path.display());
+                        println!("LASSO_SHOT {} {w}x{h}", path.display());
                     }
                 }
                 iced::exit()
@@ -542,6 +542,8 @@ impl Echo {
 
     fn start(&mut self) -> Task<Message> {
         platform::init_app();
+        platform::migrate_login_item();
+        self.at_login = platform::launches_at_login();
         self.register_hotkeys();
         #[cfg(target_os = "macos")]
         {
@@ -570,7 +572,7 @@ impl Echo {
 
     fn register_hotkeys(&mut self) {
         if self.hotkeys.is_none() {
-            self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("echo: global hotkeys unavailable: {e}")).ok();
+            self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("lasso: global hotkeys unavailable: {e}")).ok();
         }
         let Some(manager) = &self.hotkeys else { return };
         let _ = manager.unregister_all(&self.registered);
@@ -609,7 +611,7 @@ impl Echo {
         });
         if !errors.is_empty() {
             let text = format!("Hotkey problem: {}", errors.join("; "));
-            eprintln!("echo: {text}");
+            eprintln!("lasso: {text}");
             self.toast = Some((text, Instant::now() + Duration::from_secs(8)));
         }
     }
@@ -978,7 +980,7 @@ impl Echo {
         match hit {
             Hit::Calc { value, .. } => {
                 self.clipboard.write_text(&value);
-                self.history.add_text(value, Some("Echo".into()));
+                self.history.add_text(value, Some("Lasso".into()));
                 self.history.save();
                 self.hide(true)
             }

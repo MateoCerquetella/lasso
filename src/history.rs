@@ -102,7 +102,7 @@ pub fn write_in_background(path: PathBuf, bytes: Vec<u8>) {
     let writer = WRITER.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
         std::thread::Builder::new()
-            .name("echo-writer".into())
+            .name("lasso-writer".into())
             .spawn(move || {
                 while let Ok((path, bytes)) = rx.recv() {
                     write_atomic(&path, &bytes);
@@ -408,7 +408,7 @@ mod tests {
     use super::*;
 
     fn temp() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("echo-test-{}-{}", std::process::id(), fnv1a(format!("{:?}", std::thread::current().id()).as_bytes())));
+        let dir = std::env::temp_dir().join(format!("lasso-test-{}-{}", std::process::id(), fnv1a(format!("{:?}", std::thread::current().id()).as_bytes())));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

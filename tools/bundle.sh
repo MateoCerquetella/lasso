@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds dist/Echo.app (universal: Apple silicon + Intel) and dist/Echo.zip. Run on macOS.
+# Builds dist/Lasso.app (universal: Apple silicon + Intel) and dist/Lasso.zip. Run on macOS.
 # TARGETS="x86_64-apple-darwin" tools/bundle.sh   builds one architecture only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,25 +11,25 @@ bins=()
 for target in $TARGETS; do
   command -v rustup >/dev/null && rustup target add "$target" >/dev/null
   cargo build --release --target "$target"
-  bins+=("target/$target/release/Echo")
+  bins+=("target/$target/release/Lasso")
 done
 
-APP=dist/Echo.app
+APP=dist/Lasso.app
 rm -rf dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create "${bins[@]}" -output "$APP/Contents/MacOS/Echo"
+lipo -create "${bins[@]}" -output "$APP/Contents/MacOS/Lasso"
 sed "s/__VERSION__/$VERSION/g" packaging/Info.plist > "$APP/Contents/Info.plist"
 
-ICONSET="$(mktemp -d)/Echo.iconset"
+ICONSET="$(mktemp -d)/Lasso.iconset"
 mkdir -p "$ICONSET"
 for size in 16 32 128 256 512; do
   sips -z $size $size assets/icon.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
   sips -z $((size * 2)) $((size * 2)) assets/icon.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Echo.icns"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Lasso.icns"
 
 # Ad-hoc signature: enough to run locally. Accessibility must be re-granted after each new build.
-codesign --force --deep --sign - --identifier app.echo.Echo "$APP"
-ditto -c -k --keepParent "$APP" dist/Echo.zip
+codesign --force --deep --sign - --identifier app.echo.Lasso "$APP"
+ditto -c -k --keepParent "$APP" dist/Lasso.zip
 echo "Built $APP $VERSION"
-lipo -info "$APP/Contents/MacOS/Echo"
+lipo -info "$APP/Contents/MacOS/Lasso"

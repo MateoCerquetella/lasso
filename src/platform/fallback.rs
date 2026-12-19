@@ -97,6 +97,8 @@ pub fn sleep_display() {}
 pub fn launch_at_login(_on: bool) -> bool {
     false
 }
+pub fn migrate_login_item() {}
+
 pub fn launches_at_login() -> bool {
     false
 }

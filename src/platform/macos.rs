@@ -70,7 +70,7 @@ impl Clipboard {
             Content::Image(data.to_vec())
         };
 
-        // Copies made while Echo itself is in front (e.g. from a script) have no real source app.
+        // Copies made while Lasso itself is in front (e.g. from a script) have no real source app.
         let app = NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .filter(|a| a.processIdentifier() != std::process::id() as i32);
@@ -172,7 +172,7 @@ unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
 }
 
-/// Whether Echo may send keystrokes. With `prompt`, macOS shows its permission dialog.
+/// Whether Lasso may send keystrokes. With `prompt`, macOS shows its permission dialog.
 pub fn accessibility_trusted(prompt: bool) -> bool {
     if !prompt {
         return unsafe { AXIsProcessTrusted() != 0 };
@@ -356,17 +356,31 @@ pub fn sleep_display() {
     let _ = Command::new("pmset").arg("displaysleepnow").spawn();
 }
 
-const AGENT_LABEL: &str = "app.echo.Echo";
+const AGENT_LABEL: &str = "app.lasso.Lasso";
+/// Login items written by the app under its old names.
+const OLD_AGENT_LABELS: [&str; 2] = ["app.echo.Echo", "app.patina.Patina"];
 
 fn agent_path() -> Option<std::path::PathBuf> {
     Some(dirs::home_dir()?.join("Library/LaunchAgents").join(format!("{AGENT_LABEL}.plist")))
+}
+
+/// Replaces a login item left by an old name with one that opens this app.
+pub fn migrate_login_item() {
+    let Some(dir) = dirs::home_dir().map(|h| h.join("Library/LaunchAgents")) else { return };
+    let mut had_one = false;
+    for label in OLD_AGENT_LABELS {
+        had_one |= std::fs::remove_file(dir.join(format!("{label}.plist"))).is_ok();
+    }
+    if had_one && !launches_at_login() {
+        launch_at_login(true);
+    }
 }
 
 pub fn launches_at_login() -> bool {
     agent_path().is_some_and(|p| p.exists())
 }
 
-/// Adds or removes a LaunchAgent that opens Echo at login.
+/// Adds or removes a LaunchAgent that opens Lasso at login.
 pub fn launch_at_login(on: bool) -> bool {
     let Some(path) = agent_path() else { return false };
     if !on {

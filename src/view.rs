@@ -4,7 +4,7 @@
 
 use crate::history::{self, Clip, History, Kind};
 use crate::icons::{self, Icon};
-use crate::{Cmd, Echo, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, QUERY_ID, ROW_H};
+use crate::{Cmd, Lasso, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, QUERY_ID, ROW_H};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::font::Weight;
@@ -99,7 +99,7 @@ const ON_PHOTO: Ink = Ink { text: Color::WHITE, muted: Color::from_rgba8(255, 25
 const ON_LIGHT: Ink = Ink { text: Color::from_rgba8(0, 0, 0, 0.88), muted: Color::from_rgba8(0, 0, 0, 0.55), chip: Color::from_rgba8(0, 0, 0, 0.12) };
 const ON_COLOR: Ink = Ink { text: Color::WHITE, muted: Color::from_rgba8(255, 255, 255, 0.75), chip: Color::from_rgba8(0, 0, 0, 0.22) };
 
-impl Echo {
+impl Lasso {
     pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
         if !self.visible {
             // Nothing to draw while hidden, so idle clipboard polls cost nothing. The tiny
@@ -387,7 +387,7 @@ impl Echo {
         mouse_area(layers).on_press(Message::Select(index)).on_double_click(Message::Activate(index)).into()
     }
 
-    /// The source app's real icon when Echo knows the app, else its initial.
+    /// The source app's real icon when Lasso knows the app, else its initial.
     fn app_badge<'a>(&'a self, app: Option<&str>, size: f32) -> Element<'a, Message> {
         let Some(name) = app else { return icons::icon(Icon::Clipboard, size, MUTED) };
         match self.app_icons.get(name) {
@@ -653,7 +653,7 @@ fn divider<'a>() -> Element<'a, Message> {
     container(Space::new()).width(Fill).height(1).style(|_| container::Style { background: Some(LINE.into()), ..container::Style::default() }).into()
 }
 
-fn primary_action(state: &Echo, hit: &Hit) -> String {
+fn primary_action(state: &Lasso, hit: &Hit) -> String {
     match hit {
         Hit::Calc { .. } => "Copy".into(),
         Hit::App(_) | Hit::File(_) => "Open".into(),
@@ -675,7 +675,7 @@ fn alternate_action(hit: &Hit) -> Option<&'static str> {
     }
 }
 
-pub fn command_title(state: &Echo, cmd: Cmd) -> String {
+pub fn command_title(state: &Lasso, cmd: Cmd) -> String {
     match cmd {
         Cmd::ClipboardHistory => "Clipboard History".into(),
         Cmd::TogglePause if state.paused => "Resume Clipboard Capture".into(),
@@ -686,11 +686,11 @@ pub fn command_title(state: &Echo, cmd: Cmd) -> String {
         Cmd::OpenSettings => "Open Settings".into(),
         Cmd::ReloadSettings => "Reload Settings".into(),
         Cmd::SleepDisplay => "Sleep Display".into(),
-        Cmd::Quit => "Quit Echo".into(),
+        Cmd::Quit => "Quit Lasso".into(),
     }
 }
 
-fn command_subtitle(state: &Echo, cmd: Cmd) -> String {
+fn command_subtitle(state: &Lasso, cmd: Cmd) -> String {
     match cmd {
         Cmd::ClipboardHistory => {
             let n = state.history.clips.len();
@@ -703,11 +703,11 @@ fn command_subtitle(state: &Echo, cmd: Cmd) -> String {
             format!("Press ↵ again to delete {n} items. Pinned items stay.")
         }
         Cmd::ClearHistory => "Pinned items are kept".into(),
-        Cmd::LaunchAtLogin => "Start Echo when you log in".into(),
+        Cmd::LaunchAtLogin => "Start Lasso when you log in".into(),
         Cmd::OpenSettings => "Hotkeys, history size and ignored apps (config.toml)".into(),
         Cmd::ReloadSettings => "Apply changes from config.toml".into(),
         Cmd::SleepDisplay => "Turn the screen off now".into(),
-        Cmd::Quit => "Stop Echo and its hotkeys".into(),
+        Cmd::Quit => "Stop Lasso and its hotkeys".into(),
     }
 }
 
@@ -803,7 +803,7 @@ pub fn seed_demo(history: &mut History) {
     for (text, app) in [
         ("ssh deploy@staging.internal -p 2222", "Terminal"),
         ("#30D158", "Figma"),
-        ("fn main() {\n    println!(\"hello, echo\");\n}", "Zed"),
+        ("fn main() {\n    println!(\"hello, lasso\");\n}", "Zed"),
     ] {
         history.add_text(text.into(), Some(app.into()));
     }
@@ -845,15 +845,15 @@ pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon,
         &pause,
         &MenuItem::with_id("settings", "Settings…", true, None),
         &PredefinedMenuItem::separator(),
-        &MenuItem::with_id("quit", "Quit Echo", true, None),
+        &MenuItem::with_id("quit", "Quit Lasso", true, None),
     ])
     .ok()?;
     let tray = tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon_templated(tray_glyph())
-        .with_tooltip("Echo")
+        .with_tooltip("Lasso")
         .build()
-        .map_err(|e| eprintln!("echo: menu bar icon failed: {e}"))
+        .map_err(|e| eprintln!("lasso: menu bar icon failed: {e}"))
         .ok()?;
     Some((tray, pause))
 }
