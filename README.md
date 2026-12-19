@@ -10,6 +10,7 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 - **Clipboard** (tap `⌘⌥`: press Command and Option together and let go): everything you copied (text, links, images, files and colors) as a strip of full-bleed cards grouped by day, with the source app's icon on each. Searchable, filterable, with pins and one-key paste back into the app you came from.
 
 <p align="center"><img src="assets/screens/clipboard.png" width="620" alt="Clipboard history with preview"></p>
+<p align="center"><img src="assets/screens/clipboard-grid.png" width="620" alt="The clipboard shelf dragged tall: every clip in a grid"></p>
 <p align="center"><img src="assets/screens/launcher.png" width="620" alt="Launcher: apps, clipboard and Spotlight files"></p>
 
 <sub>Rendered by the app on macOS 15 in CI, shown on a mock desktop.</sub>
