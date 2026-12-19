@@ -28,11 +28,37 @@ pub struct Copied {
     pub concealed: bool,
 }
 
-/// The app that was in front when Patina opened, so focus and pastes go back to it.
+/// The app that was in front when Echo opened, so focus and pastes go back to it.
 #[derive(Clone, Debug)]
 pub struct Frontmost {
     pub name: String,
     pub pid: i32,
+}
+
+/// A modifier-only hotkey: these keys pressed together and released, nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Mods {
+    pub cmd: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+impl Mods {
+    /// Parses specs like "cmd+alt". Returns None if any part is a normal key.
+    pub fn parse(spec: &str) -> Option<Mods> {
+        let mut m = Mods::default();
+        for part in spec.split('+').map(|p| p.trim().to_lowercase()) {
+            match part.as_str() {
+                "cmd" | "command" | "super" | "meta" => m.cmd = true,
+                "alt" | "option" => m.alt = true,
+                "ctrl" | "control" => m.ctrl = true,
+                "shift" => m.shift = true,
+                _ => return None,
+            }
+        }
+        (m != Mods::default()).then_some(m)
+    }
 }
 
 pub fn open(target: &str) {

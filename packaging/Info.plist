@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Patina</string>
-  <key>CFBundleDisplayName</key><string>Patina</string>
-  <key>CFBundleIdentifier</key><string>app.patina.Patina</string>
-  <key>CFBundleExecutable</key><string>patina</string>
-  <key>CFBundleIconFile</key><string>Patina</string>
+  <key>CFBundleName</key><string>Echo</string>
+  <key>CFBundleDisplayName</key><string>Echo</string>
+  <key>CFBundleIdentifier</key><string>app.echo.Echo</string>
+  <key>CFBundleExecutable</key><string>Echo</string>
+  <key>CFBundleIconFile</key><string>Echo</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>__VERSION__</string>
   <key>CFBundleVersion</key><string>__VERSION__</string>

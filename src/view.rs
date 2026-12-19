@@ -3,7 +3,7 @@
 
 use crate::history::{self, Clip, History, Kind};
 use crate::icons::{self, Icon};
-use crate::{Cmd, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, Patina, QUERY_ID, ROW_H};
+use crate::{Cmd, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, Echo, QUERY_ID, ROW_H};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
 use iced::widget::{Column, Row, Space, button, column, container, image, mouse_area, row, scrollable, text, text_input};
@@ -70,7 +70,7 @@ fn rounded(r: f32) -> Border {
     Border { radius: r.into(), ..Border::default() }
 }
 
-impl Patina {
+impl Echo {
     pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
         let body: Element<'_, Message> = match self.mode {
             Mode::Launcher => column![self.header(), divider(), container(self.list()).height(Fill), divider(), self.footer()].into(),
@@ -293,7 +293,7 @@ impl Patina {
         mouse_area(body).on_press(Message::Select(index)).on_double_click(Message::Activate(index)).into()
     }
 
-    /// The source app's real icon when Patina knows the app, else its initial.
+    /// The source app's real icon when Echo knows the app, else its initial.
     fn app_badge<'a>(&'a self, app: Option<&str>, size: f32) -> Element<'a, Message> {
         let Some(name) = app else { return icons::icon(Icon::Clipboard, size, MUTED) };
         match self.apps.iter().find(|a| a.name == name).and_then(|a| a.icon.as_ref()) {
@@ -423,7 +423,7 @@ impl Patina {
                 row(hints).spacing(16).into()
             }
         };
-        let brand = row![mark(10.0), text("Patina").size(11.5).color(MUTED)].spacing(8).align_y(Vertical::Center);
+        let brand = row![mark(10.0), text("Echo").size(11.5).color(MUTED)].spacing(8).align_y(Vertical::Center);
         row![left, Space::new().width(Fill), brand].align_y(Vertical::Center).padding([0, 18]).height(38).into()
     }
 }
@@ -484,14 +484,14 @@ fn letter<'a>(name: &str, size: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// The Patina mark: a copper-to-verdigris tile.
+/// The Echo mark: a small white-to-blue dot.
 fn mark<'a>(size: f32) -> Element<'a, Message> {
     container(Space::new())
         .width(size)
         .height(size)
         .style(move |_| container::Style {
-            background: Some(Background::Gradient(gradient::Linear::new(std::f32::consts::FRAC_PI_4).add_stop(0.0, COPPER).add_stop(1.0, VERDIGRIS).into())),
-            border: rounded(size * 0.3),
+            background: Some(Background::Gradient(gradient::Linear::new(std::f32::consts::FRAC_PI_4).add_stop(0.0, Color::WHITE).add_stop(1.0, BLUE).into())),
+            border: rounded(size * 0.5),
             ..container::Style::default()
         })
         .into()
@@ -515,7 +515,7 @@ fn divider<'a>() -> Element<'a, Message> {
     container(Space::new()).width(Fill).height(1).style(|_| container::Style { background: Some(LINE.into()), ..container::Style::default() }).into()
 }
 
-fn primary_action(state: &Patina, hit: &Hit) -> String {
+fn primary_action(state: &Echo, hit: &Hit) -> String {
     match hit {
         Hit::Calc { .. } => "Copy".into(),
         Hit::App(_) | Hit::File(_) => "Open".into(),
@@ -538,7 +538,7 @@ fn alternate_action(hit: &Hit) -> Option<&'static str> {
 }
 
 
-pub fn command_title(state: &Patina, cmd: Cmd) -> String {
+pub fn command_title(state: &Echo, cmd: Cmd) -> String {
     match cmd {
         Cmd::ClipboardHistory => "Clipboard History".into(),
         Cmd::TogglePause if state.paused => "Resume Clipboard Capture".into(),
@@ -549,11 +549,11 @@ pub fn command_title(state: &Patina, cmd: Cmd) -> String {
         Cmd::OpenSettings => "Open Settings".into(),
         Cmd::ReloadSettings => "Reload Settings".into(),
         Cmd::SleepDisplay => "Sleep Display".into(),
-        Cmd::Quit => "Quit Patina".into(),
+        Cmd::Quit => "Quit Echo".into(),
     }
 }
 
-fn command_subtitle(state: &Patina, cmd: Cmd) -> String {
+fn command_subtitle(state: &Echo, cmd: Cmd) -> String {
     match cmd {
         Cmd::ClipboardHistory => {
             let n = state.history.clips.len();
@@ -566,11 +566,11 @@ fn command_subtitle(state: &Patina, cmd: Cmd) -> String {
             format!("Press ↵ again to delete {n} items. Pinned items stay.")
         }
         Cmd::ClearHistory => "Pinned items are kept".into(),
-        Cmd::LaunchAtLogin => "Start Patina when you log in".into(),
+        Cmd::LaunchAtLogin => "Start Echo when you log in".into(),
         Cmd::OpenSettings => "Hotkeys, history size and ignored apps (config.toml)".into(),
         Cmd::ReloadSettings => "Apply changes from config.toml".into(),
         Cmd::SleepDisplay => "Turn the screen off now".into(),
-        Cmd::Quit => "Stop Patina and its hotkeys".into(),
+        Cmd::Quit => "Stop Echo and its hotkeys".into(),
     }
 }
 
@@ -587,6 +587,9 @@ pub fn pretty_hotkey(spec: &str) -> String {
         if parts.iter().any(|p| names.contains(&p.as_str())) {
             out.push_str(symbol);
         }
+    }
+    if crate::platform::Mods::parse(spec).is_some() {
+        return format!("tap {out}");
     }
     if let Some(key) = spec.split('+').next_back() {
         let key = key.trim();
@@ -646,7 +649,7 @@ pub fn seed_demo(history: &mut History) {
         ("Quarterly numbers look good, let's ship the release on Thursday.", Some("Mail")),
         ("https://doc.rust-lang.org/std/collections/struct.HashMap.html", Some("Safari")),
         ("#5CC8B2", Some("Figma")),
-        ("fn main() {\n    println!(\"hello, patina\");\n}", Some("Zed")),
+        ("fn main() {\n    println!(\"hello, echo\");\n}", Some("Zed")),
         ("rgb(217, 131, 79)", Some("Figma")),
         ("ssh deploy@staging.internal -p 2222", Some("Terminal")),
         ("Meeting notes\n- launcher feels instant\n- clipboard search by app name\n- pin the snippets we reuse", Some("Notes")),
@@ -683,15 +686,15 @@ pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon,
         &pause,
         &MenuItem::with_id("settings", "Settings…", true, None),
         &PredefinedMenuItem::separator(),
-        &MenuItem::with_id("quit", "Quit Patina", true, None),
+        &MenuItem::with_id("quit", "Quit Echo", true, None),
     ])
     .ok()?;
     let tray = tray_icon::TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_icon_templated(tray_glyph())
-        .with_tooltip("Patina")
+        .with_tooltip("Echo")
         .build()
-        .map_err(|e| eprintln!("patina: menu bar icon failed: {e}"))
+        .map_err(|e| eprintln!("echo: menu bar icon failed: {e}"))
         .ok()?;
     Some((tray, pause))
 }
@@ -732,6 +735,8 @@ mod tests {
     #[test]
     fn hotkey_labels() {
         assert_eq!(pretty_hotkey("alt+Space"), "⌥Space");
+        assert_eq!(pretty_hotkey("cmd+Space"), "⌘Space");
+        assert_eq!(pretty_hotkey("cmd+alt"), "tap ⌥⌘");
         assert_eq!(pretty_hotkey("cmd+shift+KeyV"), "⇧⌘V");
         assert_eq!(pretty_hotkey("ctrl+alt+Digit1"), "⌃⌥1");
     }
@@ -739,9 +744,12 @@ mod tests {
     #[test]
     fn default_hotkeys_parse() {
         let c = crate::config::Config::default();
-        for spec in [&c.launcher_hotkey, &c.clipboard_hotkey] {
-            spec.parse::<global_hotkey::hotkey::HotKey>().unwrap_or_else(|e| panic!("{spec}: {e}"));
-        }
+        c.launcher_hotkey.parse::<global_hotkey::hotkey::HotKey>().unwrap();
+        assert_eq!(
+            crate::platform::Mods::parse(&c.clipboard_hotkey),
+            Some(crate::platform::Mods { cmd: true, alt: true, ..Default::default() })
+        );
+        assert_eq!(crate::platform::Mods::parse("cmd+KeyV"), None);
     }
 
     #[test]

@@ -2,11 +2,14 @@ use serde::Deserialize;
 use std::path::PathBuf;
 
 /// The default config file, written on first launch. It doubles as documentation.
-const TEMPLATE: &str = r#"# Patina settings. Edit, then run "Reload Settings" from the launcher.
+const TEMPLATE: &str = r#"# Echo settings. Edit, then run "Reload Settings" from the launcher.
 
 # Hotkeys: modifiers are cmd, alt (option), ctrl, shift. Keys: Space, KeyV, Digit1, F5...
-launcher_hotkey = "alt+Space"
-clipboard_hotkey = "cmd+shift+KeyV"
+# Modifiers alone (like "cmd+alt") mean: tap them together and let go, no other key.
+# cmd+Space replaces Spotlight: turn off Spotlight's shortcut in System Settings >
+# Keyboard > Keyboard Shortcuts > Spotlight.
+launcher_hotkey = "cmd+Space"
+clipboard_hotkey = "cmd+alt"
 
 # How many clipboard items to keep (pinned items never expire).
 max_history = 500
@@ -16,7 +19,7 @@ capture_images = true
 max_image_mb = 25
 
 # Enter pastes into the app you came from. Needs Accessibility permission;
-# without it Patina only copies.
+# without it Echo only copies.
 paste_on_enter = true
 
 # Show Spotlight file matches in the launcher.
@@ -53,8 +56,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            launcher_hotkey: "alt+Space".into(),
-            clipboard_hotkey: "cmd+shift+KeyV".into(),
+            launcher_hotkey: "cmd+Space".into(),
+            clipboard_hotkey: "cmd+alt".into(),
             max_history: 500,
             capture_images: true,
             max_image_mb: 25,
@@ -75,14 +78,32 @@ impl Default for Config {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("PATINA_HOME") {
+    if let Some(dir) = std::env::var_os("ECHO_HOME") {
         return PathBuf::from(dir);
     }
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Patina")
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Echo")
 }
 
 pub fn path() -> PathBuf {
     data_dir().join("config.toml")
+}
+
+/// Moves data from the app's old name (Patina) and switches untouched old default hotkeys
+/// to the new ones (⌘Space, ⌘⌥ tap).
+pub fn migrate_legacy() {
+    let Some(base) = dirs::data_dir() else { return };
+    let (old, new) = (base.join("Patina"), data_dir());
+    if std::env::var_os("ECHO_HOME").is_some() || new.exists() || !old.exists() {
+        return;
+    }
+    if std::fs::rename(&old, &new).is_ok() {
+        if let Ok(text) = std::fs::read_to_string(path()) {
+            let text = text
+                .replace("launcher_hotkey = \"alt+Space\"", "launcher_hotkey = \"cmd+Space\"")
+                .replace("clipboard_hotkey = \"cmd+shift+KeyV\"", "clipboard_hotkey = \"cmd+alt\"");
+            let _ = std::fs::write(path(), text);
+        }
+    }
 }
 
 /// Loads the config, creating the default file on first run.
@@ -113,6 +134,6 @@ mod tests {
         // Missing keys fall back to defaults.
         let partial: Config = toml::from_str("max_history = 50").unwrap();
         assert_eq!(partial.max_history, 50);
-        assert_eq!(partial.launcher_hotkey, "alt+Space");
+        assert_eq!(partial.launcher_hotkey, "cmd+Space");
     }
 }

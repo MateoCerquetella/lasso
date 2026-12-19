@@ -1,4 +1,4 @@
-//! Patina: a launcher and clipboard history for macOS.
+//! Echo: a launcher and clipboard history for macOS.
 
 mod apps;
 mod calc;
@@ -29,11 +29,11 @@ pub const LIST_PAD: f32 = 6.0;
 pub const QUERY_ID: &str = "query";
 pub const LIST_ID: &str = "list";
 
-/// `PATINA_DEBUG=1 patina` logs panel and focus events to stderr.
+/// `ECHO_DEBUG=1 echo` logs panel and focus events to stderr.
 fn debug(what: impl FnOnce() -> String) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("PATINA_DEBUG").is_some()) {
-        eprintln!("patina: {}", what());
+    if *ON.get_or_init(|| std::env::var_os("ECHO_DEBUG").is_some()) {
+        eprintln!("echo: {}", what());
     }
 }
 
@@ -135,6 +135,8 @@ pub enum Hit {
 pub enum Message {
     Started,
     HotKey(u32),
+    /// A modifier-only hotkey fired; the index points into `Echo::taps`.
+    Tap(usize),
     Menu(String),
     Poll,
     Query(String),
@@ -186,7 +188,7 @@ fn args() -> Args {
     out
 }
 
-pub struct Patina {
+pub struct Echo {
     pub config: Config,
     pub history: History,
     pub apps: Vec<App>,
@@ -197,6 +199,11 @@ pub struct Patina {
     registered: Vec<HotKey>,
     launcher_key: Option<u32>,
     clipboard_key: Option<u32>,
+    /// Modes opened by modifier-only hotkeys, by watcher index.
+    taps: Vec<Mode>,
+    /// Modifier taps need Accessibility; re-arm the watchers once it's granted.
+    taps_need_trust: bool,
+    last_trust_check: Instant,
     #[cfg(target_os = "macos")]
     tray: Option<(tray_icon::TrayIcon, tray_icon::menu::CheckMenuItem)>,
     window: Option<window::Id>,
@@ -224,18 +231,35 @@ pub struct Patina {
 }
 
 fn main() -> iced::Result {
-    iced::daemon(Patina::boot, Patina::update, Patina::view)
-        .title(|_: &Patina, _| "Patina".to_string())
-        .subscription(Patina::subscription)
-        .theme(|_: &Patina, _| iced::Theme::Dark)
+    iced::daemon(Echo::boot, Echo::update, Echo::view)
+        .title(|_: &Echo, _| "Echo".to_string())
+        .subscription(Echo::subscription)
+        .theme(|_: &Echo, _| iced::Theme::Dark)
         .style(|_, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: view::TEXT })
         .run()
 }
+
+/// Modifier taps are detected on the main thread and sent here, then into iced.
+static TAPS: std::sync::LazyLock<(std::sync::mpsc::Sender<usize>, std::sync::Mutex<Option<std::sync::mpsc::Receiver<usize>>>)> =
+    std::sync::LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (tx, std::sync::Mutex::new(Some(rx)))
+    });
 
 /// Hotkey and menu-bar events arrive on their own channels; forward them into iced.
 fn external_events() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(32, async |mut out| {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        if let Some(taps) = TAPS.1.lock().ok().and_then(|mut rx| rx.take()) {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                while let Ok(i) = taps.recv() {
+                    if tx.send(Message::Tap(i)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let hotkeys = tx.clone();
         std::thread::spawn(move || {
             while let Ok(e) = GlobalHotKeyEvent::receiver().recv() {
@@ -264,8 +288,9 @@ fn load_usage(dir: &std::path::Path) -> HashMap<String, u32> {
     std::fs::read(dir.join("usage.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-impl Patina {
+impl Echo {
     fn boot() -> (Self, Task<Message>) {
+        config::migrate_legacy();
         let (config, error) = config::load();
         let dir = config::data_dir();
         let args = args();
@@ -283,6 +308,9 @@ impl Patina {
             registered: Vec::new(),
             launcher_key: None,
             clipboard_key: None,
+            taps: Vec::new(),
+            taps_need_trust: false,
+            last_trust_check: Instant::now(),
             #[cfg(target_os = "macos")]
             tray: None,
             window: None,
@@ -334,6 +362,10 @@ impl Patina {
             Message::HotKey(id) if Some(id) == self.launcher_key => self.toggle(Mode::Launcher),
             Message::HotKey(id) if Some(id) == self.clipboard_key => self.toggle(Mode::Clipboard),
             Message::HotKey(_) => Task::none(),
+            Message::Tap(i) => match self.taps.get(i).copied() {
+                Some(mode) => self.toggle(mode),
+                None => Task::none(),
+            },
             Message::Menu(id) => match id.as_str() {
                 "launcher" => self.show(Mode::Launcher),
                 "clipboard" => self.show(Mode::Clipboard),
@@ -445,7 +477,7 @@ impl Patina {
                     let (w, h) = (shot.size.width, shot.size.height);
                     if let Some(img) = image::RgbaImage::from_raw(w, h, shot.rgba.to_vec()) {
                         let _ = img.save(path);
-                        println!("PATINA_SHOT {} {w}x{h}", path.display());
+                        println!("ECHO_SHOT {} {w}x{h}", path.display());
                     }
                 }
                 iced::exit()
@@ -488,17 +520,24 @@ impl Patina {
 
     fn register_hotkeys(&mut self) {
         if self.hotkeys.is_none() {
-            self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("patina: global hotkeys unavailable: {e}")).ok();
+            self.hotkeys = GlobalHotKeyManager::new().map_err(|e| eprintln!("echo: global hotkeys unavailable: {e}")).ok();
         }
         let Some(manager) = &self.hotkeys else { return };
         let _ = manager.unregister_all(&self.registered);
         self.registered.clear();
         let mut errors = Vec::new();
-        for (spec, slot) in [
-            (&self.config.launcher_hotkey, &mut self.launcher_key),
-            (&self.config.clipboard_hotkey, &mut self.clipboard_key),
+        let mut taps = Vec::new();
+        self.taps.clear();
+        for (spec, slot, mode) in [
+            (&self.config.launcher_hotkey, &mut self.launcher_key, Mode::Launcher),
+            (&self.config.clipboard_hotkey, &mut self.clipboard_key, Mode::Clipboard),
         ] {
             *slot = None;
+            if let Some(mods) = platform::Mods::parse(spec) {
+                taps.push(mods);
+                self.taps.push(mode);
+                continue;
+            }
             match spec.parse::<HotKey>() {
                 Ok(hotkey) => match manager.register(hotkey) {
                     Ok(()) => {
@@ -510,9 +549,17 @@ impl Patina {
                 Err(e) => errors.push(format!("{spec}: {e}")),
             }
         }
+        self.taps_need_trust = !taps.is_empty() && !platform::accessibility_trusted(false);
+        if self.taps_need_trust {
+            // Seeing modifier taps in other apps needs Accessibility: ask once now.
+            platform::accessibility_trusted(true);
+        }
+        platform::watch_modifier_taps(taps, |i| {
+            let _ = TAPS.0.send(i);
+        });
         if !errors.is_empty() {
             let text = format!("Hotkey problem: {}", errors.join("; "));
-            eprintln!("patina: {text}");
+            eprintln!("echo: {text}");
             self.toast = Some((text, Instant::now() + Duration::from_secs(8)));
         }
     }
@@ -520,6 +567,13 @@ impl Patina {
     fn poll(&mut self) -> Task<Message> {
         if self.toast.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
             self.toast = None;
+        }
+        // Once Accessibility is granted, re-arm the modifier-tap watchers so they see other apps.
+        if self.taps_need_trust && self.last_trust_check.elapsed() > Duration::from_secs(2) {
+            self.last_trust_check = Instant::now();
+            if platform::accessibility_trusted(false) {
+                self.register_hotkeys();
+            }
         }
         let Some(copied) = self.clipboard.poll() else { return Task::none() };
         let ignored = copied.app_id.as_ref().is_some_and(|id| self.config.ignore_apps.iter().any(|x| x == id));
@@ -831,7 +885,7 @@ impl Patina {
         match hit {
             Hit::Calc { value, .. } => {
                 self.clipboard.write_text(&value);
-                self.history.add_text(value, Some("Patina".into()));
+                self.history.add_text(value, Some("Echo".into()));
                 self.history.save();
                 self.hide(true)
             }

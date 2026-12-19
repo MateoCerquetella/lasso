@@ -1,6 +1,13 @@
 //! macOS glue: NSPasteboard, NSWorkspace, app activation, the ⌘V keystroke and Accessibility.
 
-use super::{Content, Copied, Frontmost};
+use super::{Content, Copied, Frontmost, Mods};
+use block2::RcBlock;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{NSEventMask, NSEventModifierFlags, NSEventType};
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
@@ -63,7 +70,7 @@ impl Clipboard {
             Content::Image(data.to_vec())
         };
 
-        // Copies made while Patina itself is in front (e.g. from a script) have no real source app.
+        // Copies made while Echo itself is in front (e.g. from a script) have no real source app.
         let app = NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .filter(|a| a.processIdentifier() != std::process::id() as i32);
@@ -165,7 +172,7 @@ unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
 }
 
-/// Whether Patina may send keystrokes. With `prompt`, macOS shows its permission dialog.
+/// Whether Echo may send keystrokes. With `prompt`, macOS shows its permission dialog.
 pub fn accessibility_trusted(prompt: bool) -> bool {
     if !prompt {
         return unsafe { AXIsProcessTrusted() != 0 };
@@ -187,6 +194,77 @@ pub fn post_paste() {
             event.post(CGEventTapLocation::HID);
         }
     }
+}
+
+thread_local! {
+    static MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn flags(m: Mods) -> NSEventModifierFlags {
+    let mut f = NSEventModifierFlags::empty();
+    for (on, flag) in [
+        (m.cmd, NSEventModifierFlags::Command),
+        (m.alt, NSEventModifierFlags::Option),
+        (m.ctrl, NSEventModifierFlags::Control),
+        (m.shift, NSEventModifierFlags::Shift),
+    ] {
+        if on {
+            f |= flag;
+        }
+    }
+    f
+}
+
+/// Watches for modifier-only hotkeys: all of `taps[i].0` pressed together, then all released
+/// within a moment, with no other key or click in between (so ⌘⌥Esc doesn't count).
+/// Calls `on_tap(i)`. Replaces earlier watchers. Seeing other apps' keys needs Accessibility.
+pub fn watch_modifier_taps(taps: Vec<Mods>, on_tap: impl Fn(usize) + 'static) {
+    MONITORS.with(|m| {
+        for monitor in m.borrow_mut().drain(..) {
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+    });
+    if taps.is_empty() {
+        return;
+    }
+    let relevant = flags(Mods { cmd: true, alt: true, ctrl: true, shift: true });
+    let wanted: Vec<NSEventModifierFlags> = taps.into_iter().map(flags).collect();
+    // Which tap is armed, and since when.
+    let armed: Rc<Cell<Option<(usize, Instant)>>> = Rc::new(Cell::new(None));
+    let handle: Rc<dyn Fn(&NSEvent)> = Rc::new(move |event: &NSEvent| {
+        if event.r#type() != NSEventType::FlagsChanged {
+            armed.set(None); // a key or click happened: it's a shortcut, not a tap
+            return;
+        }
+        let now = event.modifierFlags() & relevant;
+        if let Some(i) = wanted.iter().position(|w| *w == now) {
+            armed.set(Some((i, Instant::now())));
+        } else if now.is_empty() {
+            if let Some((i, since)) = armed.take() {
+                if since.elapsed() < Duration::from_millis(700) {
+                    on_tap(i);
+                }
+            }
+        } else if let Some((i, _)) = armed.get() {
+            if !wanted[i].contains(now) {
+                armed.set(None); // another modifier joined in
+            }
+        }
+    });
+    let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
+    let global = {
+        let handle = handle.clone();
+        RcBlock::new(move |event: NonNull<NSEvent>| handle(unsafe { event.as_ref() }))
+    };
+    let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        handle(unsafe { event.as_ref() });
+        event.as_ptr()
+    });
+    MONITORS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.extend(NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global));
+        m.extend(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) });
+    });
 }
 
 /// Lets the panel appear on every Space and over full-screen apps, like Spotlight.
@@ -278,7 +356,7 @@ pub fn sleep_display() {
     let _ = Command::new("pmset").arg("displaysleepnow").spawn();
 }
 
-const AGENT_LABEL: &str = "app.patina.Patina";
+const AGENT_LABEL: &str = "app.echo.Echo";
 
 fn agent_path() -> Option<std::path::PathBuf> {
     Some(dirs::home_dir()?.join("Library/LaunchAgents").join(format!("{AGENT_LABEL}.plist")))
@@ -288,7 +366,7 @@ pub fn launches_at_login() -> bool {
     agent_path().is_some_and(|p| p.exists())
 }
 
-/// Adds or removes a LaunchAgent that opens Patina at login.
+/// Adds or removes a LaunchAgent that opens Echo at login.
 pub fn launch_at_login(on: bool) -> bool {
     let Some(path) = agent_path() else { return false };
     if !on {

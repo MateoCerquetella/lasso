@@ -68,6 +68,7 @@ pub fn frontmost() -> Option<Frontmost> {
     None
 }
 pub fn init_app() {}
+pub fn watch_modifier_taps(_taps: Vec<super::Mods>, _on_tap: impl Fn(usize) + 'static) {}
 pub fn panel_origin(_width: f32) -> Option<(f32, f32, f32)> {
     None
 }

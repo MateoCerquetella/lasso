@@ -27,16 +27,16 @@ jobs:
       - name: Unit tests
         run: cargo test
 
-      - name: Build universal Patina.app
+      - name: Build universal Echo.app
         run: tools/bundle.sh
 
       - name: Smoke test on real macOS
-        run: tools/smoke-macos.sh dist/Patina.app
+        run: tools/smoke-macos.sh dist/Echo.app
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Patina-macOS-universal
-          path: dist/Patina.zip
+          name: Echo-macOS-universal
+          path: dist/Echo.zip
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -49,6 +49,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/Patina.zip \
-            --title "Patina $GITHUB_REF_NAME" \
-            --notes "Universal build for Apple silicon and Intel Macs (macOS 11+). Not notarized: the first time, right-click Patina.app and choose Open."
+          gh release create "$GITHUB_REF_NAME" dist/Echo.zip \
+            --title "Echo $GITHUB_REF_NAME" \
+            --notes "Universal build for Apple silicon and Intel Macs (macOS 11+). Not notarized: the first time, right-click Echo.app and choose Open."

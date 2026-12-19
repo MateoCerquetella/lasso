@@ -295,7 +295,7 @@ mod tests {
     use super::*;
 
     fn temp() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("patina-test-{}-{}", std::process::id(), fnv1a(format!("{:?}", std::thread::current().id()).as_bytes())));
+        let dir = std::env::temp_dir().join(format!("echo-test-{}-{}", std::process::id(), fnv1a(format!("{:?}", std::thread::current().id()).as_bytes())));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
