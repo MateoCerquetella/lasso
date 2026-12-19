@@ -1,41 +1,57 @@
 //! The panel UI: a black shelf that hangs from the top of the screen (the notch).
-//! Launcher mode is a list; clipboard mode is a horizontal strip of cards grouped by day.
+//! Launcher mode is a list; clipboard mode is a horizontal strip of full-bleed cards grouped by day.
+//! The strip only builds the cards near the visible part, so a long history costs nothing extra.
 
 use crate::history::{self, Clip, History, Kind};
 use crate::icons::{self, Icon};
-use crate::{Cmd, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, Echo, QUERY_ID, ROW_H};
+use crate::{Cmd, Echo, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, QUERY_ID, ROW_H};
 use iced::alignment::{Horizontal, Vertical};
 use iced::border::Radius;
-use iced::widget::{Column, Row, Space, button, column, container, image, mouse_area, row, scrollable, text, text_input};
+use iced::font::Weight;
+use iced::widget::{Column, Row, Space, button, column, container, image, mouse_area, row, scrollable, stack, text, text_input};
 use iced::{Background, Border, Color, ContentFit, Element, Fill, Font, Padding, Size, gradient, window};
 
+/// Inter, bundled: the closest open font to the macOS system font, in three weights.
+pub const FONT: Font = Font::with_name("Inter");
+const MEDIUM: Font = Font { weight: Weight::Medium, ..FONT };
+const SEMIBOLD: Font = Font { weight: Weight::Semibold, ..FONT };
+pub const FONTS: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+];
+
 pub const TEXT: Color = Color::from_rgb8(0xF5, 0xF5, 0xF7);
+const SECONDARY: Color = Color::from_rgb8(0xD1, 0xD1, 0xD6);
 const MUTED: Color = Color::from_rgb8(0x8E, 0x8E, 0x93);
-const DIM: Color = Color::from_rgb8(0x5E, 0x5E, 0x63);
+const DIM: Color = Color::from_rgb8(0x63, 0x63, 0x66);
 const SHELF: Color = Color::BLACK;
-const CARD: Color = Color::from_rgb8(0x1C, 0x1C, 0x1E);
-const CARD_HOVER: Color = Color::from_rgb8(0x26, 0x26, 0x29);
-const PILL_TEXT: Color = Color::from_rgb8(0xD1, 0xD1, 0xD6);
+const RAISED: Color = Color::from_rgb8(0x1C, 0x1C, 0x1E);
+const RAISED_HOVER: Color = Color::from_rgb8(0x2C, 0x2C, 0x2E);
 const LINE: Color = Color::from_rgba8(255, 255, 255, 0.08);
 /// macOS selection blue.
 const BLUE: Color = Color::from_rgb8(0x0A, 0x84, 0xFF);
-const COPPER: Color = Color::from_rgb8(0xD9, 0x83, 0x4F);
-const VERDIGRIS: Color = Color::from_rgb8(0x5C, 0xC8, 0xB2);
+const ORANGE: Color = Color::from_rgb8(0xFF, 0x9F, 0x0A);
+const GREEN: Color = Color::from_rgb8(0x30, 0xD1, 0x58);
+const PURPLE: Color = Color::from_rgb8(0xBF, 0x5A, 0xF2);
 
 /// Width of the curved corners joining the shelf to the screen's top edge.
 pub const EAR: f32 = 14.0;
-pub const CARD_W: f32 = 172.0;
-pub const CARD_H: f32 = 150.0;
-pub const CARD_GAP: f32 = 10.0;
+pub const CARD_W: f32 = 184.0;
+pub const CARD_H: f32 = 140.0;
+pub const CARD_GAP: f32 = 12.0;
 pub const GROUP_GAP: f32 = 24.0;
-pub const STRIP_PAD: f32 = 16.0;
-const SHELF_RADIUS: f32 = 24.0;
+pub const STRIP_PAD: f32 = 18.0;
+const CARD_RADIUS: f32 = 16.0;
+const SHELF_RADIUS: f32 = 26.0;
+/// Cards built beyond each edge of the visible strip, so fast scrolling never shows a gap.
+const OVERSCAN: f32 = 2.0;
 
 /// The shelf's body size per mode (without ears and the menu-bar inset).
 pub fn body_size(mode: Mode) -> Size {
     match mode {
-        Mode::Launcher => Size::new(700.0, 440.0),
-        Mode::Clipboard => Size::new(980.0, 292.0),
+        Mode::Launcher => Size::new(680.0, 432.0),
+        Mode::Clipboard => Size::new(880.0, 284.0),
     }
 }
 
@@ -70,8 +86,26 @@ fn rounded(r: f32) -> Border {
     Border { radius: r.into(), ..Border::default() }
 }
 
+/// How a card's footer and badges are colored, given what the card shows behind them.
+#[derive(Clone, Copy)]
+struct Ink {
+    text: Color,
+    muted: Color,
+    chip: Color,
+}
+
+const ON_DARK: Ink = Ink { text: TEXT, muted: MUTED, chip: RAISED_HOVER };
+const ON_PHOTO: Ink = Ink { text: Color::WHITE, muted: Color::from_rgba8(255, 255, 255, 0.78), chip: Color::from_rgba8(0, 0, 0, 0.45) };
+const ON_LIGHT: Ink = Ink { text: Color::from_rgba8(0, 0, 0, 0.88), muted: Color::from_rgba8(0, 0, 0, 0.55), chip: Color::from_rgba8(0, 0, 0, 0.12) };
+const ON_COLOR: Ink = Ink { text: Color::WHITE, muted: Color::from_rgba8(255, 255, 255, 0.75), chip: Color::from_rgba8(0, 0, 0, 0.22) };
+
 impl Echo {
     pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
+        if !self.visible {
+            // Nothing to draw while hidden, so idle clipboard polls cost nothing. The tiny
+            // text keeps the font system loaded, so the first open doesn't pay for it.
+            return text(".").size(1).color(Color::TRANSPARENT).into();
+        }
         let body: Element<'_, Message> = match self.mode {
             Mode::Launcher => column![self.header(), divider(), container(self.list()).height(Fill), divider(), self.footer()].into(),
             Mode::Clipboard => column![self.header(), self.pills(), container(self.strip()).height(Fill)].into(),
@@ -93,14 +127,13 @@ impl Echo {
     }
 
     fn header(&self) -> Element<'_, Message> {
-        let placeholder = match self.mode {
-            Mode::Launcher => "Search apps, files, clipboard, or type math",
-            Mode::Clipboard => "Search",
-        };
+        let launcher = self.mode == Mode::Launcher;
+        let placeholder = if launcher { "Search apps, files, clipboard, or type math" } else { "Search" };
         let input = text_input(placeholder, &self.query)
             .id(QUERY_ID)
             .on_input(Message::Query)
-            .size(if self.mode == Mode::Launcher { 19 } else { 15 })
+            .size(if launcher { 20 } else { 16 })
+            .font(FONT)
             .padding(0)
             .style(|_, _| text_input::Style {
                 background: Background::Color(Color::TRANSPARENT),
@@ -110,72 +143,58 @@ impl Echo {
                 value: TEXT,
                 selection: Color { a: 0.45, ..BLUE },
             });
-        let tab = |label: &'static str, glyph: Icon, mode: Mode| {
-            let active = self.mode == mode;
-            let color = if active { Color::BLACK } else { MUTED };
-            button(row![icons::icon(glyph, 13.0, color), text(label).size(12).color(color)].spacing(5).align_y(Vertical::Center))
-                .padding([4, 10])
-                .on_press(Message::SetMode(mode))
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(if active {
-                        TEXT
-                    } else if status == button::Status::Hovered {
-                        CARD_HOVER
-                    } else {
-                        Color::TRANSPARENT
-                    })),
-                    text_color: color,
-                    border: rounded(14.0),
-                    ..button::Style::default()
-                })
-        };
-        let mut right = row![].spacing(4).align_y(Vertical::Center);
+        let mut right = row![].spacing(8).align_y(Vertical::Center);
         if self.paused {
             right = right.push(
-                container(row![icons::icon(Icon::Pause, 11.0, COPPER), text("Paused").size(11).color(COPPER)].spacing(3).align_y(Vertical::Center))
-                    .padding([3, 8]),
+                container(text("Paused").size(12).font(SEMIBOLD).color(ORANGE)).padding([5, 10]).style(|_| container::Style {
+                    background: Some(Color { a: 0.16, ..ORANGE }.into()),
+                    border: rounded(13.0),
+                    ..container::Style::default()
+                }),
             );
         }
-        right = right.push(tab("Launcher", Icon::Search, Mode::Launcher)).push(tab("Clipboard", Icon::Clipboard, Mode::Clipboard));
-        let height = if self.mode == Mode::Launcher { 54 } else { 46 };
-        row![icons::icon(Icon::Search, 16.0, MUTED), input, right]
-            .spacing(10)
+        right = if launcher {
+            right.push(circle(Icon::Clipboard, Message::SetMode(Mode::Clipboard)))
+        } else {
+            let pause = if self.paused { Icon::Play } else { Icon::Pause };
+            right.push(circle(Icon::Search, Message::SetMode(Mode::Launcher))).push(circle(pause, Message::Run(Cmd::TogglePause)))
+        };
+        right = right.push(circle(Icon::Gear, Message::Run(Cmd::OpenSettings)));
+        row![icons::icon(Icon::Search, if launcher { 20.0 } else { 17.0 }, MUTED), input, right]
+            .spacing(12)
             .align_y(Vertical::Center)
-            .padding([0, 16])
-            .height(height)
+            .padding([0, 18])
+            .height(if launcher { 60 } else { 54 })
             .into()
     }
 
     fn pills(&self) -> Element<'_, Message> {
-        let pills = Filter::ALL.into_iter().map(|filter| {
-            let count = self.history.clips.iter().filter(|c| filter.accepts(c)).count();
+        let starred = self.filter == Filter::Pinned;
+        let star = button(container(icons::icon(if starred { Icon::StarFill } else { Icon::Star }, 15.0, if starred { Color::BLACK } else { SECONDARY })).center(34))
+            .padding(0)
+            .on_press(Message::SetFilter(if starred { Filter::All } else { Filter::Pinned }))
+            .style(move |_, status| pill_style(starred, status));
+        let mut pills = Row::new().spacing(8).align_y(Vertical::Center).push(star);
+        for filter in [Filter::All, Filter::Text, Filter::Links, Filter::Images, Filter::Files, Filter::Colors] {
+            let count = self.counts[filter as usize];
             let active = self.filter == filter;
-            let label = if filter == Filter::All { "History" } else { filter.label() };
-            let color = if active { Color::BLACK } else { PILL_TEXT };
-            let count_color = if active { Color::from_rgb8(0x6E, 0x6E, 0x73) } else { MUTED };
-            button(row![text(label).size(12).color(color), text(count.to_string()).size(11).color(count_color)].spacing(5).align_y(Vertical::Center))
-                .padding([4, 11])
-                .on_press(Message::SetFilter(filter))
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(if active {
-                        TEXT
-                    } else if status == button::Status::Hovered {
-                        CARD_HOVER
-                    } else {
-                        CARD
-                    })),
-                    text_color: color,
-                    border: rounded(14.0),
-                    ..button::Style::default()
-                })
-                .into()
-        });
-        let hints = row![key_hint("↵", "Paste"), key_hint("⌘↵", "Copy"), key_hint("⌘P", "Pin"), key_hint("⇥", "Launcher")].spacing(12);
-        row![Row::with_children(pills).spacing(6), Space::new().width(Fill), hints]
-            .padding([0, 16])
-            .height(34)
-            .align_y(Vertical::Center)
-            .into()
+            if filter != Filter::All && count == 0 && !active {
+                continue;
+            }
+            let mut label = row![text(filter.label()).size(13).font(SEMIBOLD).color(if active { Color::BLACK } else { TEXT })]
+                .spacing(6)
+                .align_y(Vertical::Center);
+            if filter != Filter::All {
+                label = label.push(text(count.to_string()).size(12).font(MEDIUM).color(if active { Color::from_rgb8(0x6E, 0x6E, 0x73) } else { MUTED }));
+            }
+            pills = pills.push(
+                button(container(label).height(34).align_y(Vertical::Center))
+                    .padding([0, 15])
+                    .on_press(Message::SetFilter(filter))
+                    .style(move |_, status| pill_style(active, status)),
+            );
+        }
+        container(pills).padding([0, 18]).height(40).align_y(Vertical::Center).into()
     }
 
     fn strip(&self) -> Element<'_, Message> {
@@ -185,129 +204,204 @@ impl Echo {
             } else {
                 ("No matches", "Try other words or another filter.")
             };
-            return container(column![text(title).size(14), text(detail).size(12).color(MUTED)].spacing(4).align_x(Horizontal::Center))
-                .center(Fill)
-                .into();
+            return container(
+                column![icons::icon(Icon::Clipboard, 22.0, DIM), text(title).size(14).font(SEMIBOLD), text(detail).size(12).color(MUTED)]
+                    .spacing(6)
+                    .align_x(Horizontal::Center),
+            )
+            .center(Fill)
+            .into();
         }
-        let mut index = 0;
-        let mut groups = Row::new().spacing(GROUP_GAP).padding(Padding { left: STRIP_PAD, right: STRIP_PAD, top: 10.0, bottom: 0.0 });
+        // Only cards inside the visible window (plus a margin) are built; spacers of the
+        // exact same width stand in for the rest, so scrolling and geometry stay identical.
+        let step = CARD_W + CARD_GAP;
+        let view_w = if self.view_w > 0.0 { self.view_w } else { body_size(Mode::Clipboard).width };
+        let (lo, hi) = (self.scroll_x - OVERSCAN * step, self.scroll_x + view_w + OVERSCAN * step);
+        let mut groups = Row::new().spacing(GROUP_GAP).padding(Padding { left: STRIP_PAD, right: STRIP_PAD, top: 6.0, bottom: 0.0 });
+        let (mut x, mut index) = (STRIP_PAD, 0);
         for (title, hits) in &self.sections {
-            let mut cards = Row::new().spacing(CARD_GAP);
-            for hit in hits {
-                if let Hit::Clip(id) = hit {
-                    if let Some(clip) = self.history.get(*id) {
-                        cards = cards.push(self.card(index, clip));
-                    }
+            let n = hits.len();
+            let width = n as f32 * step - CARD_GAP;
+            if x + width < lo || x > hi {
+                groups = groups.push(Space::new().width(width).height(1));
+            } else {
+                let first = ((lo - x) / step).floor().max(0.0) as usize;
+                let last = (((hi - x) / step).floor().max(0.0) as usize).min(n - 1);
+                let mut cards = Row::new().spacing(CARD_GAP);
+                if first > 0 {
+                    cards = cards.push(Space::new().width(first as f32 * step - CARD_GAP));
                 }
-                index += 1;
+                for (j, hit) in hits.iter().enumerate().take(last + 1).skip(first) {
+                    cards = cards.push(match hit {
+                        Hit::Clip(id) => match self.history.get(*id) {
+                            Some(clip) => self.card(index + j, clip),
+                            None => Space::new().width(CARD_W).into(),
+                        },
+                        _ => Space::new().width(CARD_W).into(),
+                    });
+                }
+                if last + 1 < n {
+                    cards = cards.push(Space::new().width((n - 1 - last) as f32 * step - CARD_GAP));
+                }
+                // The day label sticks to the left edge while its group is scrolled past.
+                let stick = (self.scroll_x + STRIP_PAD - x).clamp(0.0, (width - CARD_W).max(0.0));
+                let label = row![Space::new().width(stick), text(title.as_str()).size(12).font(SEMIBOLD).color(MUTED)];
+                groups = groups.push(column![label, cards].spacing(8).width(width));
             }
-            groups = groups.push(column![text(*title).size(11).color(MUTED), cards].spacing(7));
+            x += width + GROUP_GAP;
+            index += n;
         }
         scrollable(groups)
             .id(LIST_ID)
             .on_scroll(Message::Scrolled)
             .width(Fill)
             .height(Fill)
-            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(4)))
-            .style(thin_scrollbar)
+            // No visible scrollbar, like the rest of the shelf; trackpads, wheels and arrows still scroll.
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))
             .into()
     }
 
     fn card<'a>(&'a self, index: usize, clip: &'a Clip) -> Element<'a, Message> {
         let selected = index == self.selected;
-        let content: Element<'a, Message> = match clip.kind {
+        let (ink, base): (Ink, Option<Element<'a, Message>>) = match clip.kind {
             Kind::Image => match &clip.image {
-                Some(key) => container(image(image::Handle::from_path(self.history.thumb_path(key))).content_fit(ContentFit::Cover).width(Fill).height(Fill))
-                    .clip(true)
-                    .style(|_| container::Style { border: rounded(8.0), ..container::Style::default() })
-                    .into(),
-                None => icons::icon(Icon::Image, 22.0, MUTED),
+                Some(key) => {
+                    let photo = image(image::Handle::from_path(self.history.thumb_path(key)))
+                        .content_fit(ContentFit::Cover)
+                        .width(Fill)
+                        .height(Fill)
+                        .border_radius(CARD_RADIUS);
+                    let shade = container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
+                        background: Some(Background::Gradient(
+                            gradient::Linear::new(std::f32::consts::PI)
+                                .add_stop(0.0, Color::TRANSPARENT)
+                                .add_stop(0.4, Color::TRANSPARENT)
+                                .add_stop(1.0, Color::from_rgba8(0, 0, 0, 0.72))
+                                .into(),
+                        )),
+                        border: rounded(CARD_RADIUS),
+                        ..container::Style::default()
+                    });
+                    (ON_PHOTO, Some(stack![photo, shade].into()))
+                }
+                None => (ON_DARK, None),
             },
             Kind::Color => {
                 let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
                 let swatch = Color::from_rgba8(r, g, b, a as f32 / 255.0);
-                let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) > 150.0;
-                container(text(clip.text.clone()).size(12).color(if light { Color::BLACK } else { Color::WHITE }))
-                    .width(Fill)
-                    .height(Fill)
-                    .padding(8)
-                    .align_y(Vertical::Bottom)
-                    .style(move |_| container::Style {
-                        background: Some(swatch.into()),
-                        border: Border { radius: 8.0.into(), width: 1.0, color: LINE },
-                        ..container::Style::default()
-                    })
-                    .into()
+                let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) * (a as f32 / 255.0) > 160.0;
+                let fill = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
+                    background: Some(swatch.into()),
+                    border: Border { radius: CARD_RADIUS.into(), width: 1.0, color: LINE },
+                    ..container::Style::default()
+                });
+                (if light { ON_LIGHT } else { ON_COLOR }, Some(fill.into()))
             }
+            _ => (ON_DARK, None),
+        };
+        let code = clip.kind == Kind::Text && looks_like_code(&clip.text);
+        let content: Element<'a, Message> = match clip.kind {
+            Kind::Image => bottom(text(image_title(clip)).size(13).font(SEMIBOLD).color(ink.text).wrapping(text::Wrapping::None)),
+            Kind::Color => bottom(text(clip.text.trim().to_string()).size(15).font(SEMIBOLD).color(ink.text).wrapping(text::Wrapping::None)),
             Kind::Files => {
                 let first = clip.text.lines().next().unwrap_or("");
                 let dir = first.rsplit_once('/').map_or("", |(d, _)| d);
                 column![
-                    icons::icon(Icon::File, 24.0, PILL_TEXT),
-                    text(truncate(&clip.title(), 44)).size(12),
-                    text(truncate(&tilde(dir), 30)).size(10.5).color(MUTED),
+                    text(truncate(&clip.title(), 40)).size(13).font(SEMIBOLD),
+                    text(truncate(&tilde(dir), 28)).size(11.5).color(MUTED).wrapping(text::Wrapping::None),
                 ]
-                .spacing(6)
+                .spacing(3)
                 .into()
             }
             Kind::Link => {
                 let rest = clip.text.split_once("://").map_or(clip.text.as_str(), |(_, r)| r);
                 let (domain, path) = rest.split_once('/').unwrap_or((rest, ""));
                 column![
-                    row![icons::icon(Icon::Link, 12.0, BLUE), text(truncate(domain.trim_start_matches("www."), 22)).size(11).color(BLUE)]
-                        .spacing(5)
-                        .align_y(Vertical::Center),
-                    text(truncate(&format!("/{path}"), 110)).size(11.5).color(PILL_TEXT),
+                    text(truncate(domain.trim_start_matches("www."), 24)).size(13).font(SEMIBOLD).wrapping(text::Wrapping::None),
+                    text(truncate(&format!("/{path}"), 60)).size(12).color(MUTED),
                 ]
-                .spacing(7)
+                .spacing(3)
                 .into()
             }
-            Kind::Text => {
-                let code = looks_like_code(&clip.text);
-                // Code keeps its lines; prose wraps to fill the card.
-                let shown = if code { snippet(&clip.text, 7, 26) } else { truncate(&snippet(&clip.text, 7, 200), 150) };
-                text(shown)
-                    .size(11.5)
-                    .font(if code { Font::MONOSPACE } else { Font::DEFAULT })
-                    .color(PILL_TEXT)
-                    .into()
-            }
+            Kind::Text if code => text(snippet(&clip.text, 3, 22)).size(11.5).font(Font::MONOSPACE).color(SECONDARY).into(),
+            Kind::Text => text(truncate(&snippet(&clip.text, 3, 120), 70)).size(13).font(MEDIUM).line_height(1.3).color(TEXT).into(),
         };
-        let mut footer = row![self.app_badge(clip.app.as_deref(), 14.0), text(ago(clip.used)).size(10.5).color(MUTED)]
+        let mut footer = row![self.app_badge(clip.app.as_deref(), 16.0), text(ago(clip.used)).size(11.5).color(ink.muted).wrapping(text::Wrapping::None)]
             .spacing(6)
             .align_y(Vertical::Center)
-            .height(16);
+            .height(18)
+            .push(Space::new().width(Fill));
         if clip.pinned {
-            footer = footer.push(Space::new().width(Fill)).push(icons::icon(Icon::Pin, 11.0, MUTED));
+            footer = footer.push(icons::icon(Icon::StarFill, 11.0, ink.muted));
         }
-        let inner = column![container(content).width(Fill).height(Fill).clip(true), footer].spacing(8);
-        let body = container(inner).width(CARD_W).height(CARD_H).padding(10).style(move |_| container::Style {
-            background: Some(CARD.into()),
-            border: Border {
-                radius: 14.0.into(),
-                width: if selected { 2.0 } else { 1.0 },
-                color: if selected { BLUE } else { LINE },
-            },
-            ..container::Style::default()
+        if index < 9 {
+            footer = footer.push(chip(format!("⌘{}", index + 1), ink));
+        }
+        let actions = selected.then(|| {
+            let pin = if clip.pinned { Icon::StarFill } else { Icon::Star };
+            row![small_circle(pin, Message::Pin(clip.id), ink), small_circle(Icon::Trash, Message::Delete(clip.id), ink)].spacing(6)
         });
-        mouse_area(body).on_press(Message::Select(index)).on_double_click(Message::Activate(index)).into()
+        let body = container(content).width(Fill).height(Fill).clip(true);
+        let mut layers = stack![].width(CARD_W).height(CARD_H);
+        layers = match base {
+            // Photos and swatches: label at the bottom, actions float in the top corner.
+            Some(base) => {
+                let mut layers = layers.push(base).push(column![body, footer].spacing(8).padding(12));
+                if let Some(actions) = actions {
+                    layers = layers.push(container(actions).width(Fill).align_x(Horizontal::Right).padding(8));
+                }
+                layers
+            }
+            // Dark cards: a kind badge on top, the actions beside it, content below.
+            None => {
+                let (glyph, tint) = match clip.kind {
+                    Kind::Link => (Icon::Link, BLUE),
+                    Kind::Files => (Icon::File, SECONDARY),
+                    Kind::Image => (Icon::Image, SECONDARY),
+                    _ if code => (Icon::Code, PURPLE),
+                    _ => (Icon::Text, SECONDARY),
+                };
+                let badge = container(icons::icon(glyph, 13.0, tint)).center(26).style(|_| container::Style {
+                    background: Some(RAISED_HOVER.into()),
+                    border: rounded(13.0),
+                    ..container::Style::default()
+                });
+                let mut top = row![badge, Space::new().width(Fill)].height(26).align_y(Vertical::Center);
+                if let Some(actions) = actions {
+                    top = top.push(actions);
+                }
+                layers.push(container(column![top, body, footer].spacing(8).padding(12)).width(Fill).height(Fill).style(|_| container::Style {
+                    background: Some(RAISED.into()),
+                    border: rounded(CARD_RADIUS),
+                    ..container::Style::default()
+                }))
+            }
+        };
+        if selected {
+            // The ring sits on top so photos and swatches can't cover it.
+            layers = layers.push(container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
+                border: Border { radius: CARD_RADIUS.into(), width: 2.5, color: BLUE },
+                ..container::Style::default()
+            }));
+        }
+        mouse_area(layers).on_press(Message::Select(index)).on_double_click(Message::Activate(index)).into()
     }
 
     /// The source app's real icon when Echo knows the app, else its initial.
     fn app_badge<'a>(&'a self, app: Option<&str>, size: f32) -> Element<'a, Message> {
         let Some(name) = app else { return icons::icon(Icon::Clipboard, size, MUTED) };
-        match self.apps.iter().find(|a| a.name == name).and_then(|a| a.icon.as_ref()) {
+        match self.app_icons.get(name) {
             Some(path) => image(image::Handle::from_path(path)).width(size).height(size).into(),
             None => letter(name, size),
         }
     }
 
     fn list(&self) -> Element<'_, Message> {
-        let mut list = Column::new().padding([LIST_PAD, 8.0]);
+        let mut list = Column::new().padding([LIST_PAD, 10.0]);
         let mut index = 0;
         for (title, hits) in &self.sections {
             list = list.push(
-                container(text(*title).size(11).color(MUTED))
+                container(text(title.as_str()).size(12).font(SEMIBOLD).color(MUTED))
                     .height(HEADER_H)
                     .padding(Padding { left: 10.0, bottom: 6.0, ..Padding::ZERO })
                     .align_y(Vertical::Bottom),
@@ -324,19 +418,19 @@ impl Echo {
         let selected = index == self.selected;
         let (icon, title, subtitle) = self.describe(hit);
         let accessory: Element<'a, Message> = if selected {
-            text(format!("{} ↵", primary_action(self, hit))).size(11.5).color(MUTED).into()
+            text(format!("{}  ↵", primary_action(self, hit))).size(12).font(MEDIUM).color(MUTED).into()
         } else if index < 9 {
-            text(format!("⌘{}", index + 1)).size(11).color(DIM).into()
+            text(format!("⌘{}", index + 1)).size(12).font(MEDIUM).color(DIM).into()
         } else {
             Space::new().into()
         };
         let content = row![
             icon,
             column![
-                text(truncate(&title, 70)).size(14).wrapping(text::Wrapping::None),
-                text(truncate(&subtitle, 82)).size(11.5).color(MUTED).wrapping(text::Wrapping::None),
+                text(truncate(&title, 70)).size(14).font(MEDIUM).wrapping(text::Wrapping::None),
+                text(truncate(&subtitle, 82)).size(12).color(MUTED).wrapping(text::Wrapping::None),
             ]
-            .spacing(2)
+            .spacing(1)
             .width(Fill),
             accessory,
         ]
@@ -344,7 +438,7 @@ impl Echo {
         .align_y(Vertical::Center)
         .padding([0, 10]);
         let body = container(content).height(ROW_H).width(Fill).align_y(Vertical::Center).clip(true).style(move |_| container::Style {
-            background: selected.then(|| Background::Color(Color::from_rgba8(255, 255, 255, 0.11))),
+            background: selected.then(|| Background::Color(Color::from_rgba8(255, 255, 255, 0.10))),
             border: rounded(10.0),
             ..container::Style::default()
         });
@@ -357,23 +451,23 @@ impl Echo {
             Hit::App(i) => {
                 let app = &self.apps[*i];
                 let icon = match &app.icon {
-                    Some(path) => image(image::Handle::from_path(path)).width(28).height(28).into(),
-                    None => letter(&app.name, 28.0),
+                    Some(path) => image(image::Handle::from_path(path)).width(30).height(30).into(),
+                    None => letter(&app.name, 30.0),
                 };
                 (icon, app.name.clone(), "Application".into())
             }
-            Hit::Command(cmd) => (tile(Icon::Command, COPPER), command_title(self, *cmd), command_subtitle(self, *cmd)),
+            Hit::Command(cmd) => (tile(Icon::Command, ORANGE), command_title(self, *cmd), command_subtitle(self, *cmd)),
             Hit::Clip(id) => match self.history.get(*id) {
                 Some(clip) => (self.clip_tile(clip), clip.title(), clip_subtitle(clip)),
                 None => (tile(Icon::Clipboard, MUTED), "Missing".into(), String::new()),
             },
             Hit::File(path) => {
                 let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                (tile(Icon::File, PILL_TEXT), name, tilde(path.rsplit_once('/').map_or(path, |(dir, _)| dir)))
+                (tile(Icon::File, SECONDARY), name, tilde(path.rsplit_once('/').map_or(path, |(dir, _)| dir)))
             }
             Hit::Web(query) => {
                 let site = self.config.search_url.split('/').nth(2).unwrap_or("the web").trim_start_matches("www.").to_string();
-                (tile(Icon::Globe, PILL_TEXT), format!("Search for “{query}”"), site)
+                (tile(Icon::Globe, SECONDARY), format!("Search for “{query}”"), site)
             }
         }
     }
@@ -381,35 +475,37 @@ impl Echo {
     fn clip_tile<'a>(&'a self, clip: &Clip) -> Element<'a, Message> {
         match clip.kind {
             Kind::Image => match &clip.image {
-                Some(key) => container(image(image::Handle::from_path(self.history.thumb_path(key))).content_fit(ContentFit::Cover).width(28).height(28))
-                    .clip(true)
-                    .style(|_| container::Style { border: rounded(7.0), ..container::Style::default() })
+                Some(key) => image(image::Handle::from_path(self.history.thumb_path(key)))
+                    .content_fit(ContentFit::Cover)
+                    .width(30)
+                    .height(30)
+                    .border_radius(8)
                     .into(),
-                None => tile(Icon::Image, PILL_TEXT),
+                None => tile(Icon::Image, SECONDARY),
             },
             Kind::Color => {
                 let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
                 let swatch = Color::from_rgba8(r, g, b, a as f32 / 255.0);
                 container(Space::new())
-                    .width(28)
-                    .height(28)
+                    .width(30)
+                    .height(30)
                     .style(move |_| container::Style {
                         background: Some(swatch.into()),
-                        border: Border { color: Color::from_rgba8(255, 255, 255, 0.2), width: 1.0, radius: 7.0.into() },
+                        border: Border { color: Color::from_rgba8(255, 255, 255, 0.2), width: 1.0, radius: 8.0.into() },
                         ..container::Style::default()
                     })
                     .into()
             }
             Kind::Link => tile(Icon::Link, BLUE),
-            Kind::Files => tile(Icon::File, PILL_TEXT),
-            Kind::Text if looks_like_code(&clip.text) => tile(Icon::Code, COPPER),
-            Kind::Text => tile(Icon::Text, PILL_TEXT),
+            Kind::Files => tile(Icon::File, SECONDARY),
+            Kind::Text if looks_like_code(&clip.text) => tile(Icon::Code, PURPLE),
+            Kind::Text => tile(Icon::Text, SECONDARY),
         }
     }
 
     fn footer(&self) -> Element<'_, Message> {
         let left: Element<'_, Message> = match &self.toast {
-            Some((message, _)) => text(message.clone()).size(12).color(VERDIGRIS).into(),
+            Some((message, _)) => text(message.clone()).size(12).font(MEDIUM).color(GREEN).into(),
             None => {
                 let mut hints = vec![];
                 if let Some(hit) = self.hit(self.selected) {
@@ -420,12 +516,73 @@ impl Echo {
                 }
                 hints.push(key_hint("⇥", "Clipboard"));
                 hints.push(key_hint("esc", "Close"));
-                row(hints).spacing(16).into()
+                row(hints).spacing(18).into()
             }
         };
-        let brand = row![mark(10.0), text("Echo").size(11.5).color(MUTED)].spacing(8).align_y(Vertical::Center);
-        row![left, Space::new().width(Fill), brand].align_y(Vertical::Center).padding([0, 18]).height(38).into()
+        row![left].align_y(Vertical::Center).padding([0, 20]).height(40).into()
     }
+}
+
+/// Bottom-aligns a card's label (photos and swatches keep the top clear).
+fn bottom<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content).width(Fill).height(Fill).align_y(Vertical::Bottom).into()
+}
+
+fn image_title(clip: &Clip) -> String {
+    match clip.size {
+        Some((w, h)) => format!("Image  {w} × {h}"),
+        None => "Image".into(),
+    }
+}
+
+fn pill_style(active: bool, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(Background::Color(if active {
+            TEXT
+        } else if status == button::Status::Hovered {
+            RAISED_HOVER
+        } else {
+            RAISED
+        })),
+        text_color: if active { Color::BLACK } else { TEXT },
+        border: rounded(17.0),
+        ..button::Style::default()
+    }
+}
+
+/// A round icon button in the header.
+fn circle<'a>(glyph: Icon, on_press: Message) -> Element<'a, Message> {
+    button(container(icons::icon(glyph, 15.0, SECONDARY)).center(32))
+        .padding(0)
+        .on_press(on_press)
+        .style(|_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered { RAISED_HOVER } else { RAISED })),
+            border: rounded(16.0),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// A small round action on the selected card.
+fn small_circle<'a>(glyph: Icon, on_press: Message, ink: Ink) -> Element<'a, Message> {
+    let fill = if ink.chip == RAISED_HOVER { Color::from_rgba8(0x3A, 0x3A, 0x3C, 1.0) } else { Color::from_rgba8(0, 0, 0, 0.5) };
+    button(container(icons::icon(glyph, 13.0, Color::WHITE)).center(26))
+        .padding(0)
+        .on_press(on_press)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered { BLUE } else { fill })),
+            border: rounded(13.0),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// The ⌘1–⌘9 shortcut badge in a card's corner.
+fn chip<'a>(label: String, ink: Ink) -> Element<'a, Message> {
+    container(text(label).size(11).font(SEMIBOLD).color(ink.text))
+        .padding([1, 6])
+        .style(move |_| container::Style { background: Some(ink.chip.into()), border: rounded(6.0), ..container::Style::default() })
+        .into()
 }
 
 fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
@@ -433,7 +590,7 @@ fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable
     for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
         rail.background = None;
         rail.border = Border::default();
-        rail.scroller.background = Background::Color(Color::from_rgba8(255, 255, 255, 0.18));
+        rail.scroller.background = Background::Color(Color::from_rgba8(255, 255, 255, 0.16));
         rail.scroller.border = rounded(2.0);
     }
     style
@@ -459,54 +616,35 @@ fn clip_subtitle(clip: &Clip) -> String {
     parts.join("  ·  ")
 }
 
-/// A 28×28 dark tile with an icon.
+/// A 30×30 dark tile with an icon.
 fn tile<'a>(glyph: Icon, color: Color) -> Element<'a, Message> {
-    container(icons::icon(glyph, 15.0, color))
-        .width(28)
-        .height(28)
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(|_| container::Style { background: Some(CARD.into()), border: rounded(7.0), ..container::Style::default() })
+    container(icons::icon(glyph, 16.0, color))
+        .center(30)
+        .style(|_| container::Style { background: Some(RAISED_HOVER.into()), border: rounded(8.0), ..container::Style::default() })
         .into()
 }
 
 /// App without an icon: its initial on a tinted tile.
 fn letter<'a>(name: &str, size: f32) -> Element<'a, Message> {
-    const TINTS: [Color; 5] = [VERDIGRIS, COPPER, Color::from_rgb8(0x7A, 0x9C, 0xF0), Color::from_rgb8(0xC0, 0x84, 0xE0), Color::from_rgb8(0xE0, 0xC0, 0x5A)];
+    const TINTS: [Color; 5] = [GREEN, ORANGE, BLUE, PURPLE, Color::from_rgb8(0xFF, 0xD6, 0x0A)];
     let tint = TINTS[name.bytes().map(usize::from).sum::<usize>() % TINTS.len()];
     let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    container(text(initial).size(size * 0.5).color(tint))
-        .width(size)
-        .height(size)
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(move |_| container::Style { background: Some(Color { a: 0.18, ..tint }.into()), border: rounded(size * 0.25), ..container::Style::default() })
-        .into()
-}
-
-/// The Echo mark: a small white-to-blue dot.
-fn mark<'a>(size: f32) -> Element<'a, Message> {
-    container(Space::new())
-        .width(size)
-        .height(size)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(gradient::Linear::new(std::f32::consts::FRAC_PI_4).add_stop(0.0, Color::WHITE).add_stop(1.0, BLUE).into())),
-            border: rounded(size * 0.5),
-            ..container::Style::default()
-        })
+    container(text(initial).size(size * 0.55).font(SEMIBOLD).color(tint))
+        .center(size)
+        .style(move |_| container::Style { background: Some(Color { a: 0.2, ..tint }.into()), border: rounded(size * 0.26), ..container::Style::default() })
         .into()
 }
 
 fn key_hint<'a>(key: &'a str, label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     row![
-        container(text(key).size(10.5).color(PILL_TEXT)).padding([1, 6]).style(|_| container::Style {
-            background: Some(CARD.into()),
+        container(text(key).size(11).font(SEMIBOLD).color(SECONDARY)).padding([1, 6]).style(|_| container::Style {
+            background: Some(RAISED_HOVER.into()),
             border: rounded(5.0),
             ..container::Style::default()
         }),
-        text(label).size(11).color(MUTED),
+        text(label).size(12).color(MUTED),
     ]
-    .spacing(5)
+    .spacing(6)
     .align_y(Vertical::Center)
     .into()
 }
@@ -536,7 +674,6 @@ fn alternate_action(hit: &Hit) -> Option<&'static str> {
         _ => None,
     }
 }
-
 
 pub fn command_title(state: &Echo, cmd: Cmd) -> String {
     match cmd {
@@ -598,7 +735,6 @@ pub fn pretty_hotkey(spec: &str) -> String {
     out
 }
 
-
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max.saturating_sub(1)).collect::<String>() + "…" }
 }
@@ -615,12 +751,13 @@ fn tilde(path: &str) -> String {
 
 pub fn ago(timestamp: u64) -> String {
     let secs = history::now().saturating_sub(timestamp);
+    let plural = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
     match secs {
         0..45 => "just now".into(),
-        45..3600 => format!("{}m ago", (secs / 60).max(1)),
-        3600..86_400 => format!("{}h ago", secs / 3600),
-        86_400..1_209_600 => format!("{}d ago", secs / 86_400),
-        _ => format!("{}w ago", secs / 604_800),
+        45..3600 => format!("{} min ago", (secs / 60).max(1)),
+        3600..86_400 => format!("{} hr ago", secs / 3600),
+        86_400..1_209_600 => plural(secs / 86_400, "day"),
+        _ => format!("{} wk ago", secs / 604_800),
     }
 }
 
@@ -630,49 +767,71 @@ fn looks_like_code(s: &str) -> bool {
     marks >= 4 && marks * 4 >= lines || s.starts_with("fn ") || s.starts_with("import ") || s.starts_with("const ")
 }
 
-/// Sample history for screenshots (`--demo`). Only fills an empty history.
+/// A procedural landscape for demo screenshots: sky, sun glow and two hills.
+fn demo_landscape(w: u32, h: u32, warm: bool) -> Vec<u8> {
+    let mut img = ::image::RgbaImage::new(w, h);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        let (top, bottom) = if warm { ([64.0, 120.0, 196.0], [250.0, 214.0, 150.0]) } else { ([18.0, 28.0, 64.0], [226.0, 120.0, 92.0]) };
+        let mut c = [lerp(top[0], bottom[0], v), lerp(top[1], bottom[1], v), lerp(top[2], bottom[2], v)];
+        let glow = (1.0 - ((u - 0.7).powi(2) + (v - 0.55).powi(2)).sqrt() * 2.2).max(0.0);
+        c = [c[0] + 60.0 * glow, c[1] + 45.0 * glow, c[2] + 20.0 * glow];
+        let far = 0.62 + 0.06 * (u * 5.0 + 1.0).sin();
+        let near = 0.74 + 0.08 * (u * 3.2 + 2.4).sin();
+        if v > near {
+            let t = (v - near) * 3.0;
+            c = [lerp(98.0, 52.0, t), lerp(150.0, 104.0, t), lerp(52.0, 34.0, t)];
+        } else if v > far {
+            c = [lerp(c[0], 120.0, 0.7), lerp(c[1], 160.0, 0.7), lerp(c[2], 90.0, 0.7)];
+        }
+        *px = ::image::Rgba([c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8, 255]);
+    }
+    let mut png = Vec::new();
+    let _ = ::image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png);
+    png
+}
 
+/// Sample history for screenshots (`--demo`). Only fills an empty history.
 pub fn seed_demo(history: &mut History) {
     if !history.clips.is_empty() {
         return;
     }
-    let mut gradient = ::image::RgbaImage::new(960, 600);
-    for (x, y, px) in gradient.enumerate_pixels_mut() {
-        let t = x as f32 / 960.0;
-        let v = y as f32 / 600.0;
-        *px = ::image::Rgba([(217.0 * (1.0 - t) + 92.0 * t) as u8, (131.0 * (1.0 - t) + 200.0 * t - 30.0 * v) as u8, (79.0 * (1.0 - t) + 178.0 * t) as u8, 255]);
-    }
-    let mut png = Vec::new();
-    let _ = ::image::DynamicImage::ImageRgba8(gradient).write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png);
     let home = dirs::home_dir().unwrap_or_default().to_string_lossy().into_owned();
-    let samples: Vec<(&str, Option<&str>)> = vec![
-        ("Quarterly numbers look good, let's ship the release on Thursday.", Some("Mail")),
-        ("https://doc.rust-lang.org/std/collections/struct.HashMap.html", Some("Safari")),
-        ("#5CC8B2", Some("Figma")),
-        ("fn main() {\n    println!(\"hello, echo\");\n}", Some("Zed")),
-        ("rgb(217, 131, 79)", Some("Figma")),
-        ("ssh deploy@staging.internal -p 2222", Some("Terminal")),
-        ("Meeting notes\n- launcher feels instant\n- clipboard search by app name\n- pin the snippets we reuse", Some("Notes")),
-    ];
+    // Oldest first: every add goes to the top.
     let _ = history.add_files(vec![format!("{home}/Desktop/Invoice-2026-11.pdf"), format!("{home}/Desktop/receipt.png")], Some("Finder".into()));
-    if let Some((key, size)) = history::store_image(&history.dir, &png, u64::MAX) {
+    for (text, app) in [
+        ("ssh deploy@staging.internal -p 2222", "Terminal"),
+        ("#30D158", "Figma"),
+        ("fn main() {\n    println!(\"hello, echo\");\n}", "Zed"),
+    ] {
+        history.add_text(text.into(), Some(app.into()));
+    }
+    if let Some((key, size)) = history::store_image(&history.dir, &demo_landscape(1200, 800, false), u64::MAX) {
+        history.add_image(key, size, Some("Preview".into()));
+    }
+    for (text, app) in [
+        ("Meeting notes: launcher feels instant, clipboard search by app name, pin the snippets we reuse.", "Notes"),
+        ("https://doc.rust-lang.org/std/collections/struct.HashMap.html", "Safari"),
+        ("#7A5AF8", "Figma"),
+    ] {
+        history.add_text(text.into(), Some(app.into()));
+    }
+    if let Some((key, size)) = history::store_image(&history.dir, &demo_landscape(1600, 1000, true), u64::MAX) {
         history.add_image(key, size, Some("Screenshot".into()));
     }
-    for (text, app) in samples {
-        history.add_text(text.into(), app.map(Into::into));
-    }
+    history.add_text("Quarterly numbers look good, let's ship the release on Thursday.".into(), Some("Mail".into()));
     if let Some(id) = history.clips.iter().find(|c| c.text.starts_with("ssh")).map(|c| c.id) {
         history.toggle_pin(id);
     }
     // Spread the samples over a few days so the day groups show up.
-    let ages = [120, 900, 3_000, 7_000, 30_000, 95_000, 110_000, 200_000, 400_000, 900_000];
+    let ages = [90, 600, 2_400, 5_000, 9_000, 95_000, 120_000, 200_000, 290_000, 400_000];
     let now = history::now();
     for (clip, age) in history.clips.iter_mut().zip(ages) {
         clip.used = now.saturating_sub(age);
         clip.created = clip.used;
     }
 }
-
 
 #[cfg(target_os = "macos")]
 pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon, tray_icon::menu::CheckMenuItem)> {
@@ -756,5 +915,14 @@ mod tests {
     fn code_detection() {
         assert!(looks_like_code("fn main() {\n    println!(\"hi\");\n}"));
         assert!(!looks_like_code("Quarterly numbers look good, let's ship."));
+    }
+
+    #[test]
+    fn ago_labels() {
+        let now = history::now();
+        assert_eq!(ago(now), "just now");
+        assert_eq!(ago(now - 120), "2 min ago");
+        assert_eq!(ago(now - 86_400), "1 day ago");
+        assert_eq!(ago(now - 3 * 86_400), "3 days ago");
     }
 }

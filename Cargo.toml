@@ -1,6 +1,6 @@
 [package]
 name = "echo"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "A fast launcher and clipboard history for macOS, written in Rust."
 license = "MIT"
@@ -10,7 +10,8 @@ name = "Echo"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio", "image", "svg"] }
+# Only what Echo uses: GPU renderer with a software fallback, tokio, PNG/JPEG/TIFF images, SVG icons.
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "tokio", "image-without-codecs", "svg"] }
 global-hotkey = "0.11"
 nucleo-matcher = "0.3"
 dirs = "7"
@@ -34,7 +35,18 @@ plist = "1"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 arboard = "3.7"
 
+# The Linux build exists for development and the headless UI tests.
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { version = "0.14", default-features = false, features = ["x11", "wayland"] }
+
+[dev-dependencies]
+iced_core = "0.14"
+iced_graphics = "0.14"
+iced_runtime = "0.14"
+
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = true

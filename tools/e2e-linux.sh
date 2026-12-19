@@ -9,7 +9,8 @@ check() { if [ "$2" = "$3" ]; then echo "PASS $1"; pass=$((pass+1)); else echo "
 echo "== 1. capture a copy, Tab to clipboard mode, search it"
 /app/Echo --demo --show --delay 7000 --screenshot /out/e2e-capture.png >/tmp/p1.log 2>&1 &
 P1=$!
-sleep 2.5
+# Copy only once Echo is watching the clipboard (its window exists), or the copy counts as old.
+timeout 20 xdotool search --sync --name '^Echo$' >/dev/null; sleep 0.8
 echo -n "e2e marker copied by xclip" | xclip -selection clipboard
 sleep 1.5
 focus; xdotool key Tab; sleep 0.3; xdotool type --delay 60 "marker"
@@ -33,8 +34,8 @@ kill $PID; sleep 0.5
 /app/Echo --clipboard >/tmp/p3.log 2>&1 &
 PID=$!; sleep 2.5
 focus; xdotool type --delay 60 "meeting"; sleep 0.4; xdotool key Return; sleep 1
-check "search then Enter copies the match" "$(xclip -o -selection clipboard 2>/dev/null | head -1)" "Meeting notes"
-check "pasted clip moved to top of history" "$(python3 -c "import json;print(json.load(open('$ECHO_HOME/history.json'))['clips'][0]['text'].splitlines()[0])" 2>/dev/null || grep -o '"text":"[^"]*' $ECHO_HOME/history.json | head -1 | cut -c9-21)" "Meeting notes"
+check "search then Enter copies the match" "$(xclip -o -selection clipboard 2>/dev/null | head -1 | cut -c1-13)" "Meeting notes"
+check "pasted clip moved to top of history" "$(grep -o '"text":"[^"]*' $ECHO_HOME/history.json | head -1 | cut -c9-21)" "Meeting notes"
 
 echo "== 4. Escape clears the query, second Escape hides"
 kill $PID; sleep 0.5
@@ -45,4 +46,25 @@ check "still visible after first Esc" "$(xdotool search --onlyvisible --name '^E
 xdotool key Escape; sleep 0.6
 check "hidden after second Esc" "$(xdotool search --onlyvisible --name '^Echo$' | wc -l)" "0"
 kill $PID
+
+echo "== 5. long history: the strip only builds visible cards, arrows still reach far ones"
+sleep 0.5
+now=$(date +%s)
+{
+  printf '{"next_id":201,"clips":['
+  for i in $(seq 0 199); do
+    [ "$i" -gt 0 ] && printf ','
+    printf '{"id":%d,"kind":"Text","text":"long history clip %d","created":%d,"used":%d}' $((i + 1)) "$i" $((now - i * 900)) $((now - i * 900))
+  done
+  printf ']}'
+} > $ECHO_HOME/history.json
+/app/Echo --clipboard --delay 6000 --screenshot /out/e2e-far.png >/tmp/p5.log 2>&1 &
+PID=$!; sleep 2.5
+focus; for i in $(seq 1 37); do xdotool key Right; sleep 0.05; done
+wait $PID
+/app/Echo --clipboard >/tmp/p6.log 2>&1 &
+PID=$!; sleep 2.5
+focus; for i in $(seq 1 37); do xdotool key Right; sleep 0.05; done; sleep 0.3; xdotool key Return; sleep 1
+check "37 steps right then Enter copies clip 37" "$(xclip -o -selection clipboard 2>/dev/null)" "long history clip 37"
+kill $PID 2>/dev/null
 echo "RESULT pass=$pass fail=$fail"

@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_TEXT: usize = 512 * 1024;
-const THUMB: u32 = 640;
+/// Thumbnails are about twice a card's width, enough for Retina screens.
+const THUMB: u32 = 400;
+/// How much of a clip search looks at.
+const SEARCH_CHARS: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Kind {
@@ -36,6 +39,9 @@ pub struct Clip {
     pub pinned: bool,
     #[serde(default)]
     pub count: u32,
+    /// Lowercased text and app name, built once so search never re-lowercases.
+    #[serde(skip)]
+    pub hay: String,
 }
 
 impl Clip {
@@ -57,6 +63,19 @@ impl Clip {
     pub fn color(&self) -> Option<[u8; 4]> {
         (self.kind == Kind::Color).then(|| parse_color(&self.text)).flatten()
     }
+
+    fn index(&mut self) {
+        let mut hay: String = self.text.chars().take(SEARCH_CHARS).collect();
+        hay.push(' ');
+        hay.push_str(self.app.as_deref().unwrap_or(""));
+        self.hay = hay.to_lowercase();
+    }
+}
+
+#[derive(Serialize)]
+struct SavedRef<'a> {
+    next_id: u64,
+    clips: &'a [Clip],
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -70,6 +89,38 @@ pub struct History {
     next_id: u64,
     pub dir: PathBuf,
     pub max: usize,
+    /// Changed since the last write; [`History::flush`] writes it in the background.
+    dirty: bool,
+}
+
+/// Writes files on a background thread, in order, so the UI never waits on the disk.
+pub fn write_in_background(path: PathBuf, bytes: Vec<u8>) {
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock};
+    type Job = (PathBuf, Vec<u8>);
+    static WRITER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        std::thread::Builder::new()
+            .name("echo-writer".into())
+            .spawn(move || {
+                while let Ok((path, bytes)) = rx.recv() {
+                    write_atomic(&path, &bytes);
+                }
+            })
+            .expect("writer thread");
+        Mutex::new(tx)
+    });
+    if let Ok(tx) = writer.lock() {
+        let _ = tx.send((path, bytes));
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(tmp, path);
+    }
 }
 
 /// Unix time of the most recent local midnight.
@@ -86,6 +137,33 @@ pub fn local_midnight(now: u64) -> u64 {
     now - now % 86_400
 }
 
+/// "Today", "Yesterday", "Wed, Dec 17", or "Dec 17, 2025" for other years.
+pub fn day_label(day: u64, today: u64) -> String {
+    if day >= today {
+        return "Today".into();
+    }
+    if day >= today.saturating_sub(86_400) {
+        return "Yesterday".into();
+    }
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (Some(d), Some(t)) = (local_tm(day + 43_200), local_tm(today + 43_200)) else { return "Earlier".into() };
+    let (wday, month) = (DAYS[d.tm_wday.rem_euclid(7) as usize], MONTHS[d.tm_mon.rem_euclid(12) as usize]);
+    if d.tm_year == t.tm_year { format!("{wday}, {month} {}", d.tm_mday) } else { format!("{month} {}, {}", d.tm_mday, d.tm_year + 1900) }
+}
+
+#[cfg(unix)]
+fn local_tm(at: u64) -> Option<libc::tm> {
+    let t = at as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+}
+
+#[cfg(not(unix))]
+fn local_tm(_at: u64) -> Option<libc::tm> {
+    None
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -98,15 +176,35 @@ impl History {
             .unwrap_or_default();
         let _ = std::fs::create_dir_all(dir.join("images"));
         let _ = std::fs::create_dir_all(dir.join("thumbs"));
-        Self { clips: saved.clips, next_id: saved.next_id.max(1), dir: dir.to_path_buf(), max }
+        let mut clips = saved.clips;
+        clips.iter_mut().for_each(Clip::index);
+        Self { clips, next_id: saved.next_id.max(1), dir: dir.to_path_buf(), max, dirty: false }
     }
 
-    pub fn save(&self) {
-        let saved = Saved { next_id: self.next_id, clips: self.clips.clone() };
-        let Ok(json) = serde_json::to_vec(&saved) else { return };
-        let tmp = self.dir.join("history.json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(tmp, self.dir.join("history.json"));
+    /// Marks the history as changed. The next [`History::flush`] writes it.
+    pub fn save(&mut self) {
+        self.dirty = true;
+    }
+
+    fn json(&self) -> Option<Vec<u8>> {
+        serde_json::to_vec(&SavedRef { next_id: self.next_id, clips: &self.clips }).ok()
+    }
+
+    /// Writes pending changes on the background writer.
+    pub fn flush(&mut self) {
+        if std::mem::take(&mut self.dirty)
+            && let Some(json) = self.json()
+        {
+            write_in_background(self.dir.join("history.json"), json);
+        }
+    }
+
+    /// Writes pending changes before returning (on quit).
+    pub fn flush_now(&mut self) {
+        if std::mem::take(&mut self.dirty)
+            && let Some(json) = self.json()
+        {
+            write_atomic(&self.dir.join("history.json"), &json);
         }
     }
 
@@ -160,14 +258,17 @@ impl History {
             let mut clip = self.clips.remove(pos);
             clip.used = t;
             clip.count += 1;
-            if app.is_some() {
+            if app.is_some() && app != clip.app {
                 clip.app = app;
+                clip.index();
             }
             self.clips.insert(0, clip);
         } else {
             let id = self.next_id;
             self.next_id += 1;
-            self.clips.insert(0, Clip { id, kind, text, image, size, app, created: t, used: t, pinned: false, count: 1 });
+            let mut clip = Clip { id, kind, text, image, size, app, created: t, used: t, pinned: false, count: 1, hay: String::new() };
+            clip.index();
+            self.clips.insert(0, clip);
         }
         self.trim();
     }
@@ -242,9 +343,21 @@ pub fn store_image(dir: &Path, bytes: &[u8], max_bytes: u64) -> Option<(String, 
         return image::image_dimensions(&path).ok().map(|size| (key, size));
     }
     let img = image::load_from_memory(bytes).ok()?;
-    img.save_with_format(&path, image::ImageFormat::Png).ok()?;
-    let _ = img.thumbnail(THUMB, THUMB).save_with_format(thumb_path(dir, &key), image::ImageFormat::Png);
+    if bytes.starts_with(b"\x89PNG") {
+        // Already a PNG: keep the original bytes instead of encoding it again.
+        std::fs::write(&path, bytes).ok()?;
+    } else {
+        write_png(&img, &path)?;
+    }
+    let _ = write_png(&img.thumbnail(THUMB, THUMB), &thumb_path(dir, &key));
     Some((key, (img.width(), img.height())))
+}
+
+/// Fast PNG compression: a little bigger on disk, several times quicker to write.
+fn write_png(img: &image::DynamicImage, path: &Path) -> Option<()> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let file = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
+    img.write_with_encoder(PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::Adaptive)).ok()
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -313,6 +426,15 @@ mod tests {
     }
 
     #[test]
+    fn day_labels() {
+        let today = local_midnight(now());
+        assert_eq!(day_label(today, today), "Today");
+        assert_eq!(day_label(today - 86_400, today), "Yesterday");
+        let older = day_label(local_midnight(today - 3 * 86_400), today);
+        assert!(older.contains(", "), "{older}");
+    }
+
+    #[test]
     fn kinds_dedupe_and_trim() {
         let dir = temp();
         let mut h = History::load(&dir, 3);
@@ -336,10 +458,12 @@ mod tests {
         h.add_text("six".into(), None);
         assert!(h.get(pinned).is_some());
         assert_eq!(h.clips.iter().filter(|c| !c.pinned).count(), 3);
-        // Persisted and reloaded.
+        // Persisted and reloaded, with search keys rebuilt.
         h.save();
+        h.flush_now();
         let again = History::load(&dir, 3);
         assert_eq!(again.clips.len(), h.clips.len());
+        assert!(again.clips.iter().all(|c| c.hay.contains(&c.text.to_lowercase())));
         assert_eq!(h.clear_unpinned(), 3);
         assert_eq!(h.clips.len(), 1);
     }

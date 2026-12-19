@@ -1,6 +1,8 @@
 //! Echo: a launcher and clipboard history for macOS.
 
 mod apps;
+#[cfg(test)]
+mod bench;
 mod calc;
 mod config;
 mod history;
@@ -19,7 +21,7 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{operation, scrollable};
 use iced::{Event, Point, Subscription, Task, event, window};
 use platform::{Content, Frontmost};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -138,6 +140,8 @@ pub enum Message {
     /// A modifier-only hotkey fired; the index points into `Echo::taps`.
     Tap(usize),
     Menu(String),
+    /// A command from a header button.
+    Run(Cmd),
     Poll,
     Query(String),
     Key(Key, Modifiers),
@@ -150,9 +154,12 @@ pub enum Message {
     Scrolled(scrollable::Viewport),
     SearchFiles(u64),
     Files(u64, Vec<String>),
+    Apps(Vec<App>),
     Icons(Vec<(PathBuf, PathBuf)>),
     ImageStored(Option<(String, (u32, u32))>, Option<String>),
-    Paste,
+    /// Waiting for the previous app to be in front again: (attempt, its pid).
+    Paste(u8, Option<i32>),
+    PasteNow,
     Pin(u64),
     Delete(u64),
     Copy(u64),
@@ -192,6 +199,11 @@ pub struct Echo {
     pub config: Config,
     pub history: History,
     pub apps: Vec<App>,
+    /// App name → icon file, for the source-app badges on cards.
+    pub app_icons: HashMap<String, PathBuf>,
+    /// Apps whose icon was already attempted, so failures aren't retried on every scan.
+    icons_tried: HashSet<PathBuf>,
+    last_scan: Option<Instant>,
     usage: HashMap<String, u32>,
     clipboard: platform::Clipboard,
     fuzzy: search::Fuzzy,
@@ -212,12 +224,14 @@ pub struct Echo {
     pub mode: Mode,
     pub filter: Filter,
     pub query: String,
-    pub sections: Vec<(&'static str, Vec<Hit>)>,
+    pub sections: Vec<(String, Vec<Hit>)>,
+    /// Clips per filter, in `Filter::ALL` order, for the pills.
+    pub counts: [usize; 7],
     pub selected: usize,
     scroll_y: f32,
     view_h: f32,
-    scroll_x: f32,
-    view_w: f32,
+    pub scroll_x: f32,
+    pub view_w: f32,
     /// Top padding that keeps content below the menu bar / notch.
     pub inset: f32,
     files: Vec<String>,
@@ -231,12 +245,16 @@ pub struct Echo {
 }
 
 fn main() -> iced::Result {
-    iced::daemon(Echo::boot, Echo::update, Echo::view)
+    let mut daemon = iced::daemon(Echo::boot, Echo::update, Echo::view)
         .title(|_: &Echo, _| "Echo".to_string())
         .subscription(Echo::subscription)
         .theme(|_: &Echo, _| iced::Theme::Dark)
         .style(|_, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: view::TEXT })
-        .run()
+        .default_font(view::FONT);
+    for font in view::FONTS {
+        daemon = daemon.font(font);
+    }
+    daemon.run()
 }
 
 /// Modifier taps are detected on the main thread and sent here, then into iced.
@@ -299,7 +317,11 @@ impl Echo {
             view::seed_demo(&mut history);
         }
         let state = Self {
-            apps: apps::scan(&dir),
+            // Scanned in the background right after start, so launch never waits on the disk.
+            apps: Vec::new(),
+            app_icons: HashMap::new(),
+            icons_tried: HashSet::new(),
+            last_scan: None,
             usage: load_usage(&dir),
             history,
             clipboard: platform::Clipboard::new(),
@@ -320,6 +342,7 @@ impl Echo {
             filter: Filter::All,
             query: String::new(),
             sections: Vec::new(),
+            counts: [0; 7],
             selected: 0,
             scroll_y: 0.0,
             view_h: 0.0,
@@ -374,9 +397,10 @@ impl Echo {
                     Task::none()
                 }
                 "settings" => self.run_command(Cmd::OpenSettings),
-                "quit" => iced::exit(),
+                "quit" => self.run_command(Cmd::Quit),
                 _ => Task::none(),
             },
+            Message::Run(cmd) => self.run_command(cmd),
             Message::Poll => self.poll(),
             Message::Query(query) => {
                 self.query = query;
@@ -384,7 +408,7 @@ impl Echo {
                 self.armed_clear = false;
                 self.files.clear();
                 self.refresh();
-                let scroll = operation::snap_to(LIST_ID, scrollable::RelativeOffset::START);
+                let scroll = self.scroll_to_start();
                 if self.mode == Mode::Launcher && self.config.file_search && self.query.trim().chars().count() >= 2 {
                     self.file_gen += 1;
                     let generation = self.file_gen;
@@ -427,13 +451,27 @@ impl Echo {
                 self.filter = filter;
                 self.selected = 0;
                 self.refresh();
-                operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)
+                self.scroll_to_start()
             }
             Message::Scrolled(viewport) => {
                 let offset = viewport.absolute_offset();
                 (self.scroll_x, self.scroll_y) = (offset.x, offset.y);
                 (self.view_w, self.view_h) = (viewport.bounds().width, viewport.bounds().height);
                 Task::none()
+            }
+            Message::Apps(apps) => {
+                self.apps = apps;
+                self.last_scan = Some(Instant::now());
+                self.index_app_icons();
+                // Sections hold indices into `apps`.
+                self.refresh();
+                let missing: Vec<App> = self.apps.iter().filter(|a| a.icon.is_none() && !self.icons_tried.contains(&a.path)).cloned().collect();
+                if missing.is_empty() {
+                    return Task::none();
+                }
+                self.icons_tried.extend(missing.iter().map(|a| a.path.clone()));
+                let dir = self.history.dir.clone();
+                Task::perform(tokio::task::spawn_blocking(move || apps::build_icons(missing, dir)), |r| Message::Icons(r.unwrap_or_default()))
             }
             Message::Icons(icons) => {
                 let icons: HashMap<PathBuf, PathBuf> = icons.into_iter().collect();
@@ -442,6 +480,7 @@ impl Echo {
                         app.icon = Some(icon.clone());
                     }
                 }
+                self.index_app_icons();
                 Task::none()
             }
             Message::ImageStored(Some((key, size)), app) => {
@@ -451,7 +490,22 @@ impl Echo {
                 Task::none()
             }
             Message::ImageStored(None, _) => Task::none(),
-            Message::Paste => {
+            Message::Paste(attempt, pid) => {
+                // Paste as soon as the previous app is in front again (usually a few ms),
+                // instead of always waiting a fixed delay. Gives up waiting after ~250 ms.
+                let front = platform::frontmost().map(|f| f.pid);
+                let ready = match pid {
+                    Some(pid) => front == Some(pid),
+                    None => front.is_some(),
+                };
+                if ready || attempt >= 25 {
+                    // One short beat for its window to take keyboard focus.
+                    let settle = if ready { 15 } else { 0 };
+                    return Task::perform(tokio::time::sleep(Duration::from_millis(settle)), |_| Message::PasteNow);
+                }
+                Task::perform(tokio::time::sleep(Duration::from_millis(10)), move |_| Message::Paste(attempt + 1, pid))
+            }
+            Message::PasteNow => {
                 platform::post_paste();
                 Task::none()
             }
@@ -493,11 +547,7 @@ impl Echo {
         {
             self.tray = view::make_tray(&self.config);
         }
-        let apps = self.apps.clone();
-        let dir = self.history.dir.clone();
-        let icons = Task::perform(tokio::task::spawn_blocking(move || apps::build_icons(apps, dir)), |r| {
-            Message::Icons(r.unwrap_or_default())
-        });
+        let icons = self.scan_apps();
         // Create the panel hidden now so the first hotkey press is instant.
         let (id, open) = window::open(view::window_settings(false));
         self.window = Some(id);
@@ -564,7 +614,24 @@ impl Echo {
         }
     }
 
+    fn scan_apps(&self) -> Task<Message> {
+        let dir = self.history.dir.clone();
+        Task::perform(tokio::task::spawn_blocking(move || apps::scan(&dir)), |r| Message::Apps(r.unwrap_or_default()))
+    }
+
+    fn index_app_icons(&mut self) {
+        self.app_icons = self.apps.iter().filter_map(|a| Some((a.name.clone(), a.icon.clone()?))).collect();
+    }
+
+    /// Scrolls the list or strip back to the start, and says so to the virtualized strip right away.
+    fn scroll_to_start(&mut self) -> Task<Message> {
+        (self.scroll_x, self.scroll_y) = (0.0, 0.0);
+        operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)
+    }
+
     fn poll(&mut self) -> Task<Message> {
+        // Changes are written at most once per tick, off the UI thread.
+        self.history.flush();
         if self.toast.as_ref().is_some_and(|(_, until)| Instant::now() > *until) {
             self.toast = None;
         }
@@ -622,11 +689,20 @@ impl Echo {
         self.at_login = platform::launches_at_login();
         self.refresh();
         platform::activate_self();
-        self.place(id)
+        // Pick up newly installed apps now and then, without making this open wait.
+        let rescan = if mode == Mode::Launcher && self.last_scan.is_some_and(|t| t.elapsed() > Duration::from_secs(120)) {
+            self.last_scan = Some(Instant::now());
+            self.scan_apps()
+        } else {
+            Task::none()
+        };
+        let snap = self.scroll_to_start();
+        let open = self.place(id)
             .chain(window::set_mode(id, window::Mode::Windowed))
             .chain(window::gain_focus(id))
             .chain(operation::focus(QUERY_ID))
-            .chain(operation::snap_to(LIST_ID, scrollable::RelativeOffset::START))
+            .chain(snap);
+        Task::batch([open, rescan])
     }
 
     /// Hides the panel. `restore` hands focus back to the previous app (Escape, paste).
@@ -657,7 +733,8 @@ impl Echo {
             Some(id) if self.visible => self.place(id),
             _ => Task::none(),
         };
-        place.chain(Task::batch([operation::focus(QUERY_ID), operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)]))
+        let snap = self.scroll_to_start();
+        place.chain(Task::batch([operation::focus(QUERY_ID), snap]))
     }
 
     /// Sizes the window for the current mode and hangs it from the top of the screen under the mouse.
@@ -696,9 +773,16 @@ impl Echo {
         self.sections.retain(|(_, hits)| !hits.is_empty());
         let count = self.hits().count();
         self.selected = self.selected.min(count.saturating_sub(1));
+        let mut counts = [0; 7];
+        for clip in &self.history.clips {
+            for filter in Filter::ALL {
+                counts[filter as usize] += usize::from(filter.accepts(clip));
+            }
+        }
+        self.counts = counts;
     }
 
-    fn launcher_results(&mut self) -> Vec<(&'static str, Vec<Hit>)> {
+    fn launcher_results(&mut self) -> Vec<(String, Vec<Hit>)> {
         let query = self.query.trim().to_string();
         if query.is_empty() {
             let mut used: Vec<usize> = (0..self.apps.len()).filter(|&i| self.uses(i) > 0).collect();
@@ -706,14 +790,14 @@ impl Echo {
             let mut suggestions: Vec<Hit> = used.into_iter().take(5).map(Hit::App).collect();
             suggestions.push(Hit::Command(Cmd::ClipboardHistory));
             let recent = self.history.clips.iter().take(4).map(|c| Hit::Clip(c.id)).collect();
-            return vec![("Suggestions", suggestions), ("Recent Clipboard", recent)];
+            return vec![("Suggestions".into(), suggestions), ("Recent Clipboard".into(), recent)];
         }
         let mut sections = Vec::new();
         if let Some(value) = calc::eval(&query) {
-            sections.push(("Calculator", vec![Hit::Calc { expr: query.clone(), value: calc::format(value) }]));
+            sections.push(("Calculator".into(), vec![Hit::Calc { expr: query.clone(), value: calc::format(value) }]));
         }
         let apps = search::apps(&mut self.fuzzy, &self.apps, &self.usage, &query, 8);
-        sections.push(("Applications", apps.into_iter().map(Hit::App).collect()));
+        sections.push(("Applications".into(), apps.into_iter().map(Hit::App).collect()));
         // Commands match on word prefixes ("clip hist", "set"), not loose fuzzy subsequences.
         let words = search::words(&query);
         let commands: Vec<Hit> = Cmd::ALL
@@ -726,34 +810,37 @@ impl Echo {
             .take(3)
             .map(Hit::Command)
             .collect();
-        sections.push(("Commands", commands));
+        sections.push(("Commands".into(), commands));
         let clips = if query.chars().count() >= 2 {
             self.history.clips.iter().filter(|c| search::clip_matches(c, &words)).take(4).map(|c| Hit::Clip(c.id)).collect()
         } else {
             Vec::new()
         };
-        sections.push(("Clipboard", clips));
-        sections.push(("Files", self.files.iter().cloned().map(Hit::File).collect()));
-        sections.push(("Web", vec![Hit::Web(query)]));
+        sections.push(("Clipboard".into(), clips));
+        sections.push(("Files".into(), self.files.iter().cloned().map(Hit::File).collect()));
+        sections.push(("Web".into(), vec![Hit::Web(query)]));
         sections
     }
 
-    /// Pinned first, then by day: Today, Yesterday, This Week, Older.
-    fn clipboard_results(&self) -> Vec<(&'static str, Vec<Hit>)> {
+    /// Pinned first, then one group per day: Today, Yesterday, "Wed, Dec 17"…
+    fn clipboard_results(&self) -> Vec<(String, Vec<Hit>)> {
         let words = search::words(&self.query);
-        let midnight = history::local_midnight(history::now());
-        let mut groups: Vec<(&'static str, Vec<Hit>)> =
-            ["Pinned", "Today", "Yesterday", "This Week", "Older"].into_iter().map(|t| (t, Vec::new())).collect();
+        let today = history::local_midnight(history::now());
+        let mut pinned = Vec::new();
+        let mut days: Vec<(u64, Vec<Hit>)> = Vec::new();
         for clip in self.history.clips.iter().filter(|c| self.filter.accepts(c) && search::clip_matches(c, &words)) {
-            let group = match clip.used {
-                _ if clip.pinned => 0,
-                t if t >= midnight => 1,
-                t if t >= midnight.saturating_sub(86_400) => 2,
-                t if t >= midnight.saturating_sub(6 * 86_400) => 3,
-                _ => 4,
-            };
-            groups[group].1.push(Hit::Clip(clip.id));
+            if clip.pinned {
+                pinned.push(Hit::Clip(clip.id));
+                continue;
+            }
+            let day = if clip.used >= today { today } else { history::local_midnight(clip.used) };
+            match days.iter_mut().find(|(d, _)| *d == day) {
+                Some((_, hits)) => hits.push(Hit::Clip(clip.id)),
+                None => days.push((day, vec![Hit::Clip(clip.id)])),
+            }
         }
+        let mut groups = vec![("Pinned".to_string(), pinned)];
+        groups.extend(days.into_iter().map(|(day, hits)| (history::day_label(day, today), hits)));
         groups
     }
 
@@ -822,7 +909,7 @@ impl Echo {
     }
 
     /// Keeps the selection inside the scrolled viewport: rows in the launcher, cards in the shelf.
-    fn scroll_into_view(&self) -> Task<Message> {
+    fn scroll_into_view(&mut self) -> Task<Message> {
         if self.mode == Mode::Clipboard {
             let mut x = view::STRIP_PAD;
             let mut index = 0;
@@ -839,7 +926,10 @@ impl Echo {
                             None
                         };
                         return match target {
-                            Some(x) => operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x, y: 0.0 }),
+                            Some(x) => {
+                                self.scroll_x = x;
+                                operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x, y: 0.0 })
+                            }
                             None => Task::none(),
                         };
                     }
@@ -868,7 +958,10 @@ impl Echo {
                         None
                     };
                     return match target {
-                        Some(y) => operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x: 0.0, y }),
+                        Some(y) => {
+                            self.scroll_y = y;
+                            operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x: 0.0, y })
+                        }
                         None => Task::none(),
                     };
                 }
@@ -897,7 +990,7 @@ impl Echo {
                     platform::launch_app(app);
                     *self.usage.entry(app.path.to_string_lossy().into_owned()).or_default() += 1;
                     if let Ok(json) = serde_json::to_vec(&self.usage) {
-                        let _ = std::fs::write(self.history.dir.join("usage.json"), json);
+                        history::write_in_background(self.history.dir.join("usage.json"), json);
                     }
                 }
                 self.hide(false)
@@ -939,6 +1032,7 @@ impl Echo {
         }
         self.history.touch(id);
         self.history.save();
+        let pid = self.previous.as_ref().map(|p| p.pid);
         let hide = self.hide(true);
         if copy_only || !self.config.paste_on_enter {
             return hide;
@@ -948,7 +1042,7 @@ impl Echo {
             platform::accessibility_trusted(true);
             return hide;
         }
-        hide.chain(Task::perform(tokio::time::sleep(Duration::from_millis(120)), |_| Message::Paste))
+        hide.chain(Task::done(Message::Paste(0, pid)))
     }
 
     fn run_command(&mut self, cmd: Cmd) -> Task<Message> {
@@ -998,7 +1092,10 @@ impl Echo {
                 platform::sleep_display();
                 hide
             }
-            Cmd::Quit => iced::exit(),
+            Cmd::Quit => {
+                self.history.flush_now();
+                iced::exit()
+            }
         }
     }
 }

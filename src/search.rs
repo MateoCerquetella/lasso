@@ -1,7 +1,7 @@
 //! Ranking for launcher and clipboard results.
 
 use crate::apps::App;
-use crate::history::{Clip, Kind};
+use crate::history::Clip;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::collections::HashMap;
@@ -56,9 +56,7 @@ pub fn clip_matches(clip: &Clip, words: &[String]) -> bool {
     if words.is_empty() {
         return true;
     }
-    let text = if clip.kind == Kind::Image { clip.text.clone() } else { clip.text.chars().take(20_000).collect() };
-    let hay = format!("{} {}", text, clip.app.as_deref().unwrap_or("")).to_lowercase();
-    words.iter().all(|w| hay.contains(w.as_str()))
+    words.iter().all(|w| clip.hay.contains(w.as_str()))
 }
 
 pub fn words(query: &str) -> Vec<String> {
