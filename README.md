@@ -4,10 +4,10 @@
 
 A fast launcher and clipboard history for macOS, written in Rust.
 
-One floating panel, two modes:
+A black shelf that hangs from the top of your screen (around the notch), with two modes:
 
 - **Launcher** (`⌥Space`): open apps, find files (Spotlight index), do math, run commands, search the web, and reach recent clips.
-- **Clipboard** (`⇧⌘V`): everything you copied (text, links, images, files and colors), searchable, with a preview, pins and one-key paste back into the app you came from.
+- **Clipboard** (`⇧⌘V`): everything you copied (text, links, images, files and colors) as a strip of cards grouped by day, with the source app's icon on each. Searchable, filterable, with pins and one-key paste back into the app you came from.
 
 <p align="center"><img src="assets/screens/clipboard.png" width="620" alt="Clipboard history with preview"></p>
 <p align="center"><img src="assets/screens/launcher.png" width="620" alt="Launcher: apps, clipboard and Spotlight files"></p>
@@ -22,8 +22,8 @@ One floating panel, two modes:
 - **Pins**: `⌘P` keeps a clip forever. The history limit only drops unpinned clips.
 - **Privacy**: everything stays in `~/Library/Application Support/Patina`, with nothing uploaded. Copies that password managers mark as concealed or transient ([nspasteboard.org](http://nspasteboard.org) types) are never stored. You can list apps to ignore and pause capture from the menu bar.
 - **Launcher**: fuzzy app search that learns which apps you open most, Spotlight file results, a calculator (`(12+30)*2.5`, `sqrt(2)`, `2^10`), commands (pause capture, clear history, launch at login, sleep display, settings) and a web search fallback.
-- **Spotlight-like panel**: opens on the screen under your mouse, works over full-screen apps and on every Space, and hides when you click away. It's a menu-bar app with no Dock icon.
-- **Keyboard first**: `↑↓` (or `⌃N`/`⌃P`), `⌘1`–`⌘9` to pick a row, `⇥` to switch modes, `⌃X` to delete a clip, `⌘,` for settings, `esc` to clear the query and then close.
+- **Notch shelf**: drops from the top of the screen under your mouse, works over full-screen apps and on every Space, and hides when you click away. It's a menu-bar app with no Dock icon.
+- **Keyboard first**: `←→` through cards, `↑↓` (or `⌃N`/`⌃P`) through rows, `⌘1`–`⌘9` to pick one, `⇥` to switch modes, `⌃X` to delete a clip, `⌘,` for settings, `esc` to clear the query and then close.
 
 ## Install
 

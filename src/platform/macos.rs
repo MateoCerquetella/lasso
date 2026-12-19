@@ -10,7 +10,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use iced::window::raw_window_handle::RawWindowHandle;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSEvent, NSPasteboard,
     NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting, NSRunningApplication,
@@ -194,6 +194,8 @@ pub fn tune_window(handle: RawWindowHandle) {
     let RawWindowHandle::AppKit(handle) = handle else { return };
     let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
     if let Some(window) = view.window() {
+        // Above the menu bar, so the shelf can hang from the top edge of the screen.
+        window.setLevel(objc2_app_kit::NSStatusWindowLevel);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -202,21 +204,29 @@ pub fn tune_window(handle: RawWindowHandle) {
     }
 }
 
-/// Where the panel's top-left corner goes: centered on the screen under the mouse,
-/// in its upper third. Converts AppKit's bottom-left origin to winit's top-left.
-pub fn panel_origin(width: f32, height: f32) -> Option<(f32, f32)> {
+/// Where the shelf goes: centered on the screen under the mouse, hanging from its top edge.
+/// Returns winit coordinates (top-left origin) and the menu bar / notch height to pad by.
+pub fn panel_origin(width: f32) -> Option<(f32, f32, f32)> {
     let mtm = MainThreadMarker::new()?;
     let screens = NSScreen::screens(mtm);
     let main_height = screens.firstObject()?.frame().size.height;
     let mouse = NSEvent::mouseLocation();
-    let screen = screens.iter().find(|s| {
-        let f = s.frame();
-        mouse.x >= f.origin.x && mouse.x < f.origin.x + f.size.width && mouse.y >= f.origin.y && mouse.y < f.origin.y + f.size.height
-    })?;
-    let f = screen.visibleFrame();
-    let x = f.origin.x + (f.size.width - width as f64) / 2.0;
-    let top = f.origin.y + f.size.height - (f.size.height - height as f64).max(0.0) * 0.3;
-    Some((x as f32, (main_height - top) as f32))
+    let screen = screens
+        .iter()
+        .find(|s| {
+            let f = s.frame();
+            mouse.x >= f.origin.x && mouse.x < f.origin.x + f.size.width && mouse.y >= f.origin.y && mouse.y < f.origin.y + f.size.height
+        })
+        .or_else(|| screens.firstObject())?;
+    let frame = screen.frame();
+    let visible = screen.visibleFrame();
+    let top = frame.origin.y + frame.size.height;
+    let mut inset = top - (visible.origin.y + visible.size.height);
+    if screen.respondsToSelector(objc2::sel!(safeAreaInsets)) {
+        inset = inset.max(screen.safeAreaInsets().top);
+    }
+    let x = frame.origin.x + (frame.size.width - width as f64) / 2.0;
+    Some((x as f32, (main_height - top) as f32, inset.clamp(0.0, 64.0) as f32))
 }
 
 /// Writes an app's icon as TIFF via AppKit (for apps without an .icns file).

@@ -1,25 +1,53 @@
-//! The panel UI: header, result list, clipboard preview, footer.
+//! The panel UI: a black shelf that hangs from the top of the screen (the notch).
+//! Launcher mode is a list; clipboard mode is a horizontal strip of cards grouped by day.
 
 use crate::history::{self, Clip, History, Kind};
+use crate::icons::{self, Icon};
 use crate::{Cmd, Filter, HEADER_H, Hit, LIST_ID, LIST_PAD, Message, Mode, Patina, QUERY_ID, ROW_H};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, Space, button, column, container, image, mouse_area, row, scrollable, text, text_input};
-use iced::{Background, Border, Color, ContentFit, Element, Fill, Font, gradient, window};
+use iced::border::Radius;
+use iced::widget::{Column, Row, Space, button, column, container, image, mouse_area, row, scrollable, text, text_input};
+use iced::{Background, Border, Color, ContentFit, Element, Fill, Font, Padding, Size, gradient, window};
 
-pub const TEXT: Color = Color::from_rgb8(0xEC, 0xED, 0xEE);
-pub const MUTED: Color = Color::from_rgb8(0x8E, 0x94, 0x9C);
-const DIM: Color = Color::from_rgba8(255, 255, 255, 0.36);
-const PANEL: Color = Color::from_rgba8(21, 22, 25, 0.97);
-const LINE: Color = Color::from_rgba8(255, 255, 255, 0.07);
-const CHIP: Color = Color::from_rgba8(255, 255, 255, 0.07);
-/// Verdigris, the green of weathered copper.
-pub const ACCENT: Color = Color::from_rgb8(0x5C, 0xC8, 0xB2);
+pub const TEXT: Color = Color::from_rgb8(0xF5, 0xF5, 0xF7);
+const MUTED: Color = Color::from_rgb8(0x8E, 0x8E, 0x93);
+const DIM: Color = Color::from_rgb8(0x5E, 0x5E, 0x63);
+const SHELF: Color = Color::BLACK;
+const CARD: Color = Color::from_rgb8(0x1C, 0x1C, 0x1E);
+const CARD_HOVER: Color = Color::from_rgb8(0x26, 0x26, 0x29);
+const PILL_TEXT: Color = Color::from_rgb8(0xD1, 0xD1, 0xD6);
+const LINE: Color = Color::from_rgba8(255, 255, 255, 0.08);
+/// macOS selection blue.
+const BLUE: Color = Color::from_rgb8(0x0A, 0x84, 0xFF);
 const COPPER: Color = Color::from_rgb8(0xD9, 0x83, 0x4F);
-const SELECTED: Color = Color::from_rgba8(92, 200, 178, 0.14);
+const VERDIGRIS: Color = Color::from_rgb8(0x5C, 0xC8, 0xB2);
+
+/// Width of the curved corners joining the shelf to the screen's top edge.
+pub const EAR: f32 = 14.0;
+pub const CARD_W: f32 = 172.0;
+pub const CARD_H: f32 = 150.0;
+pub const CARD_GAP: f32 = 10.0;
+pub const GROUP_GAP: f32 = 24.0;
+pub const STRIP_PAD: f32 = 16.0;
+const SHELF_RADIUS: f32 = 24.0;
+
+/// The shelf's body size per mode (without ears and the menu-bar inset).
+pub fn body_size(mode: Mode) -> Size {
+    match mode {
+        Mode::Launcher => Size::new(700.0, 440.0),
+        Mode::Clipboard => Size::new(980.0, 292.0),
+    }
+}
+
+/// The window size: body, plus ears, plus room for the menu bar / notch on top.
+pub fn panel_size(mode: Mode, inset: f32) -> Size {
+    let body = body_size(mode);
+    Size::new(body.width + 2.0 * EAR, body.height + inset)
+}
 
 pub fn window_settings(visible: bool) -> window::Settings {
     window::Settings {
-        size: iced::Size::new(crate::WIDTH, crate::HEIGHT),
+        size: panel_size(Mode::Launcher, 0.0),
         position: window::Position::Centered,
         visible,
         resizable: false,
@@ -38,113 +66,250 @@ pub fn window_settings(visible: bool) -> window::Settings {
     }
 }
 
+fn rounded(r: f32) -> Border {
+    Border { radius: r.into(), ..Border::default() }
+}
+
 impl Patina {
     pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
         let body: Element<'_, Message> = match self.mode {
-            Mode::Launcher => self.list(),
-            Mode::Clipboard => column![
-                self.chips(),
-                divider(),
-                row![container(self.list()).width(330), vdivider(), self.preview()].height(Fill),
-            ]
-            .into(),
+            Mode::Launcher => column![self.header(), divider(), container(self.list()).height(Fill), divider(), self.footer()].into(),
+            Mode::Clipboard => column![self.header(), self.pills(), container(self.strip()).height(Fill)].into(),
         };
-        let panel = column![self.header(), divider(), container(body).height(Fill), divider(), self.footer()];
-        container(panel)
+        let shelf = container(body)
             .width(Fill)
             .height(Fill)
+            .padding(Padding { top: self.inset, ..Padding::ZERO })
             .style(|_| container::Style {
-                background: Some(PANEL.into()),
-                border: Border { color: Color::from_rgba8(255, 255, 255, 0.12), width: 1.0, radius: 14.0.into() },
+                background: Some(SHELF.into()),
+                border: Border {
+                    radius: Radius { top_left: 0.0, top_right: 0.0, bottom_right: SHELF_RADIUS, bottom_left: SHELF_RADIUS },
+                    ..Border::default()
+                },
                 text_color: Some(TEXT),
                 ..container::Style::default()
-            })
-            .into()
+            });
+        row![icons::ear(EAR, true), shelf, icons::ear(EAR, false)].into()
     }
 
     fn header(&self) -> Element<'_, Message> {
         let placeholder = match self.mode {
-            Mode::Launcher => "Search apps, files and clipboard, or type math",
-            Mode::Clipboard => "Search clipboard history",
+            Mode::Launcher => "Search apps, files, clipboard, or type math",
+            Mode::Clipboard => "Search",
         };
         let input = text_input(placeholder, &self.query)
             .id(QUERY_ID)
             .on_input(Message::Query)
-            .size(20)
+            .size(if self.mode == Mode::Launcher { 19 } else { 15 })
             .padding(0)
             .style(|_, _| text_input::Style {
                 background: Background::Color(Color::TRANSPARENT),
                 border: Border::default(),
                 icon: MUTED,
-                placeholder: DIM,
+                placeholder: MUTED,
                 value: TEXT,
-                selection: Color { a: 0.35, ..ACCENT },
+                selection: Color { a: 0.45, ..BLUE },
             });
-        let tab = |label: &'static str, mode: Mode| {
+        let tab = |label: &'static str, glyph: Icon, mode: Mode| {
             let active = self.mode == mode;
-            button(text(label).size(12))
+            let color = if active { Color::BLACK } else { MUTED };
+            button(row![icons::icon(glyph, 13.0, color), text(label).size(12).color(color)].spacing(5).align_y(Vertical::Center))
                 .padding([4, 10])
                 .on_press(Message::SetMode(mode))
                 .style(move |_, status| button::Style {
-                    background: active.then(|| Background::Color(Color::from_rgba8(255, 255, 255, 0.10))),
-                    text_color: if active || status == button::Status::Hovered { TEXT } else { MUTED },
-                    border: Border { radius: 6.0.into(), ..Border::default() },
-                    ..button::Style::default()
-                })
-        };
-        let tabs = container(row![tab("Launcher", Mode::Launcher), tab("Clipboard", Mode::Clipboard)].spacing(2))
-            .padding(2)
-            .style(|_| container::Style {
-                background: Some(CHIP.into()),
-                border: Border { radius: 8.0.into(), ..Border::default() },
-                ..container::Style::default()
-            });
-        row![mark(20.0), input, tabs].spacing(14).align_y(Vertical::Center).padding([0, 18]).height(60).into()
-    }
-
-    fn chips(&self) -> Element<'_, Message> {
-        let chips = Filter::ALL.into_iter().map(|filter| {
-            let count = self.history.clips.iter().filter(|c| filter.accepts(c)).count();
-            let active = self.filter == filter;
-            let label = if filter == Filter::All { filter.label().to_string() } else { format!("{} {count}", filter.label()) };
-            button(text(label).size(12))
-                .padding([3, 10])
-                .on_press(Message::SetFilter(filter))
-                .style(move |_, status| button::Style {
                     background: Some(Background::Color(if active {
-                        SELECTED
+                        TEXT
                     } else if status == button::Status::Hovered {
-                        CHIP
+                        CARD_HOVER
                     } else {
                         Color::TRANSPARENT
                     })),
-                    text_color: if active { ACCENT } else { MUTED },
-                    border: Border { radius: 12.0.into(), ..Border::default() },
+                    text_color: color,
+                    border: rounded(14.0),
+                    ..button::Style::default()
+                })
+        };
+        let mut right = row![].spacing(4).align_y(Vertical::Center);
+        if self.paused {
+            right = right.push(
+                container(row![icons::icon(Icon::Pause, 11.0, COPPER), text("Paused").size(11).color(COPPER)].spacing(3).align_y(Vertical::Center))
+                    .padding([3, 8]),
+            );
+        }
+        right = right.push(tab("Launcher", Icon::Search, Mode::Launcher)).push(tab("Clipboard", Icon::Clipboard, Mode::Clipboard));
+        let height = if self.mode == Mode::Launcher { 54 } else { 46 };
+        row![icons::icon(Icon::Search, 16.0, MUTED), input, right]
+            .spacing(10)
+            .align_y(Vertical::Center)
+            .padding([0, 16])
+            .height(height)
+            .into()
+    }
+
+    fn pills(&self) -> Element<'_, Message> {
+        let pills = Filter::ALL.into_iter().map(|filter| {
+            let count = self.history.clips.iter().filter(|c| filter.accepts(c)).count();
+            let active = self.filter == filter;
+            let label = if filter == Filter::All { "History" } else { filter.label() };
+            let color = if active { Color::BLACK } else { PILL_TEXT };
+            let count_color = if active { Color::from_rgb8(0x6E, 0x6E, 0x73) } else { MUTED };
+            button(row![text(label).size(12).color(color), text(count.to_string()).size(11).color(count_color)].spacing(5).align_y(Vertical::Center))
+                .padding([4, 11])
+                .on_press(Message::SetFilter(filter))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if active {
+                        TEXT
+                    } else if status == button::Status::Hovered {
+                        CARD_HOVER
+                    } else {
+                        CARD
+                    })),
+                    text_color: color,
+                    border: rounded(14.0),
                     ..button::Style::default()
                 })
                 .into()
         });
-        row(chips).spacing(4).padding([0, 14]).height(38).align_y(Vertical::Center).into()
+        let hints = row![key_hint("↵", "Paste"), key_hint("⌘↵", "Copy"), key_hint("⌘P", "Pin"), key_hint("⇥", "Launcher")].spacing(12);
+        row![Row::with_children(pills).spacing(6), Space::new().width(Fill), hints]
+            .padding([0, 16])
+            .height(34)
+            .align_y(Vertical::Center)
+            .into()
+    }
+
+    fn strip(&self) -> Element<'_, Message> {
+        if self.sections.is_empty() {
+            let (title, detail) = if self.query.is_empty() && self.filter == Filter::All {
+                ("Nothing copied yet", "Copy text, links, images, files or colors. Everything stays on this Mac.")
+            } else {
+                ("No matches", "Try other words or another filter.")
+            };
+            return container(column![text(title).size(14), text(detail).size(12).color(MUTED)].spacing(4).align_x(Horizontal::Center))
+                .center(Fill)
+                .into();
+        }
+        let mut index = 0;
+        let mut groups = Row::new().spacing(GROUP_GAP).padding(Padding { left: STRIP_PAD, right: STRIP_PAD, top: 10.0, bottom: 0.0 });
+        for (title, hits) in &self.sections {
+            let mut cards = Row::new().spacing(CARD_GAP);
+            for hit in hits {
+                if let Hit::Clip(id) = hit {
+                    if let Some(clip) = self.history.get(*id) {
+                        cards = cards.push(self.card(index, clip));
+                    }
+                }
+                index += 1;
+            }
+            groups = groups.push(column![text(*title).size(11).color(MUTED), cards].spacing(7));
+        }
+        scrollable(groups)
+            .id(LIST_ID)
+            .on_scroll(Message::Scrolled)
+            .width(Fill)
+            .height(Fill)
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(4)))
+            .style(thin_scrollbar)
+            .into()
+    }
+
+    fn card<'a>(&'a self, index: usize, clip: &'a Clip) -> Element<'a, Message> {
+        let selected = index == self.selected;
+        let content: Element<'a, Message> = match clip.kind {
+            Kind::Image => match &clip.image {
+                Some(key) => container(image(image::Handle::from_path(self.history.thumb_path(key))).content_fit(ContentFit::Cover).width(Fill).height(Fill))
+                    .clip(true)
+                    .style(|_| container::Style { border: rounded(8.0), ..container::Style::default() })
+                    .into(),
+                None => icons::icon(Icon::Image, 22.0, MUTED),
+            },
+            Kind::Color => {
+                let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
+                let swatch = Color::from_rgba8(r, g, b, a as f32 / 255.0);
+                let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) > 150.0;
+                container(text(clip.text.clone()).size(12).color(if light { Color::BLACK } else { Color::WHITE }))
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(8)
+                    .align_y(Vertical::Bottom)
+                    .style(move |_| container::Style {
+                        background: Some(swatch.into()),
+                        border: Border { radius: 8.0.into(), width: 1.0, color: LINE },
+                        ..container::Style::default()
+                    })
+                    .into()
+            }
+            Kind::Files => {
+                let first = clip.text.lines().next().unwrap_or("");
+                let dir = first.rsplit_once('/').map_or("", |(d, _)| d);
+                column![
+                    icons::icon(Icon::File, 24.0, PILL_TEXT),
+                    text(truncate(&clip.title(), 44)).size(12),
+                    text(truncate(&tilde(dir), 30)).size(10.5).color(MUTED),
+                ]
+                .spacing(6)
+                .into()
+            }
+            Kind::Link => {
+                let rest = clip.text.split_once("://").map_or(clip.text.as_str(), |(_, r)| r);
+                let (domain, path) = rest.split_once('/').unwrap_or((rest, ""));
+                column![
+                    row![icons::icon(Icon::Link, 12.0, BLUE), text(truncate(domain.trim_start_matches("www."), 22)).size(11).color(BLUE)]
+                        .spacing(5)
+                        .align_y(Vertical::Center),
+                    text(truncate(&format!("/{path}"), 110)).size(11.5).color(PILL_TEXT),
+                ]
+                .spacing(7)
+                .into()
+            }
+            Kind::Text => {
+                let code = looks_like_code(&clip.text);
+                // Code keeps its lines; prose wraps to fill the card.
+                let shown = if code { snippet(&clip.text, 7, 26) } else { truncate(&snippet(&clip.text, 7, 200), 150) };
+                text(shown)
+                    .size(11.5)
+                    .font(if code { Font::MONOSPACE } else { Font::DEFAULT })
+                    .color(PILL_TEXT)
+                    .into()
+            }
+        };
+        let mut footer = row![self.app_badge(clip.app.as_deref(), 14.0), text(ago(clip.used)).size(10.5).color(MUTED)]
+            .spacing(6)
+            .align_y(Vertical::Center)
+            .height(16);
+        if clip.pinned {
+            footer = footer.push(Space::new().width(Fill)).push(icons::icon(Icon::Pin, 11.0, MUTED));
+        }
+        let inner = column![container(content).width(Fill).height(Fill).clip(true), footer].spacing(8);
+        let body = container(inner).width(CARD_W).height(CARD_H).padding(10).style(move |_| container::Style {
+            background: Some(CARD.into()),
+            border: Border {
+                radius: 14.0.into(),
+                width: if selected { 2.0 } else { 1.0 },
+                color: if selected { BLUE } else { LINE },
+            },
+            ..container::Style::default()
+        });
+        mouse_area(body).on_press(Message::Select(index)).on_double_click(Message::Activate(index)).into()
+    }
+
+    /// The source app's real icon when Patina knows the app, else its initial.
+    fn app_badge<'a>(&'a self, app: Option<&str>, size: f32) -> Element<'a, Message> {
+        let Some(name) = app else { return icons::icon(Icon::Clipboard, size, MUTED) };
+        match self.apps.iter().find(|a| a.name == name).and_then(|a| a.icon.as_ref()) {
+            Some(path) => image(image::Handle::from_path(path)).width(size).height(size).into(),
+            None => letter(name, size),
+        }
     }
 
     fn list(&self) -> Element<'_, Message> {
-        if self.sections.is_empty() {
-            let (title, detail) = match (self.mode, self.query.is_empty() && self.filter == Filter::All) {
-                (Mode::Clipboard, true) => ("Nothing copied yet", "Copy text, links, images, files or colors. They stay on this Mac."),
-                _ => ("No matches", "Try fewer or different words."),
-            };
-            return container(column![text(title).size(15), text(detail).size(12.5).color(MUTED)].spacing(6).align_x(Horizontal::Center))
-                .center(Fill)
-                .padding(24)
-                .into();
-        }
         let mut list = Column::new().padding([LIST_PAD, 8.0]);
         let mut index = 0;
         for (title, hits) in &self.sections {
             list = list.push(
-                container(text(title.to_uppercase()).size(10.5).color(DIM))
+                container(text(*title).size(11).color(MUTED))
                     .height(HEADER_H)
-                    .padding(iced::Padding { left: 10.0, bottom: 6.0, ..iced::Padding::ZERO })
+                    .padding(Padding { left: 10.0, bottom: 6.0, ..Padding::ZERO })
                     .align_y(Vertical::Bottom),
             );
             for hit in hits {
@@ -152,28 +317,13 @@ impl Patina {
                 index += 1;
             }
         }
-        scrollable(list)
-            .id(LIST_ID)
-            .on_scroll(Message::Scrolled)
-            .height(Fill)
-            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).margin(2)))
-            .style(|theme, status| {
-                let mut style = scrollable::default(theme, status);
-                style.vertical_rail.background = None;
-                style.vertical_rail.border = Border::default();
-                style.vertical_rail.scroller.background = Background::Color(Color::from_rgba8(255, 255, 255, 0.16));
-                style.vertical_rail.scroller.border = Border { radius: 2.0.into(), ..Border::default() };
-                style
-            })
-            .into()
+        scrollable(list).id(LIST_ID).on_scroll(Message::Scrolled).height(Fill).style(thin_scrollbar).into()
     }
 
     fn row<'a>(&'a self, index: usize, hit: &'a Hit) -> Element<'a, Message> {
         let selected = index == self.selected;
-        let compact = self.mode == Mode::Clipboard;
-        let limit = if compact { 30 } else { 70 };
         let (icon, title, subtitle) = self.describe(hit);
-        let accessory: Element<'a, Message> = if selected && !compact {
+        let accessory: Element<'a, Message> = if selected {
             text(format!("{} ↵", primary_action(self, hit))).size(11.5).color(MUTED).into()
         } else if index < 9 {
             text(format!("⌘{}", index + 1)).size(11).color(DIM).into()
@@ -183,8 +333,8 @@ impl Patina {
         let content = row![
             icon,
             column![
-                text(truncate(&title, limit)).size(14).wrapping(text::Wrapping::None),
-                text(truncate(&subtitle, limit + 12)).size(11.5).color(MUTED).wrapping(text::Wrapping::None),
+                text(truncate(&title, 70)).size(14).wrapping(text::Wrapping::None),
+                text(truncate(&subtitle, 82)).size(11.5).color(MUTED).wrapping(text::Wrapping::None),
             ]
             .spacing(2)
             .width(Fill),
@@ -194,116 +344,72 @@ impl Patina {
         .align_y(Vertical::Center)
         .padding([0, 10]);
         let body = container(content).height(ROW_H).width(Fill).align_y(Vertical::Center).clip(true).style(move |_| container::Style {
-            background: selected.then(|| Background::Color(SELECTED)),
-            border: Border { radius: 8.0.into(), ..Border::default() },
+            background: selected.then(|| Background::Color(Color::from_rgba8(255, 255, 255, 0.11))),
+            border: rounded(10.0),
             ..container::Style::default()
         });
-        let area = mouse_area(body);
-        if compact {
-            area.on_press(Message::Select(index)).on_double_click(Message::Activate(index)).into()
-        } else {
-            area.on_press(Message::Activate(index)).into()
-        }
+        mouse_area(body).on_press(Message::Activate(index)).into()
     }
 
     fn describe<'a>(&'a self, hit: &'a Hit) -> (Element<'a, Message>, String, String) {
         match hit {
-            Hit::Calc { expr, value } => (glyph("=", ACCENT), value.clone(), format!("{expr}  ·  ↵ copies the result")),
+            Hit::Calc { expr, value } => (tile(Icon::Equals, BLUE), value.clone(), format!("{expr}  ·  ↵ copies the result")),
             Hit::App(i) => {
                 let app = &self.apps[*i];
                 let icon = match &app.icon {
                     Some(path) => image(image::Handle::from_path(path)).width(28).height(28).into(),
-                    None => letter(&app.name),
+                    None => letter(&app.name, 28.0),
                 };
                 (icon, app.name.clone(), "Application".into())
             }
-            Hit::Command(cmd) => (glyph("›", COPPER), command_title(self, *cmd), command_subtitle(self, *cmd)),
+            Hit::Command(cmd) => (tile(Icon::Command, COPPER), command_title(self, *cmd), command_subtitle(self, *cmd)),
             Hit::Clip(id) => match self.history.get(*id) {
-                Some(clip) => (clip_icon(&self.history, clip), clip.title(), clip_subtitle(clip)),
-                None => (glyph("?", MUTED), "Missing".into(), String::new()),
+                Some(clip) => (self.clip_tile(clip), clip.title(), clip_subtitle(clip)),
+                None => (tile(Icon::Clipboard, MUTED), "Missing".into(), String::new()),
             },
             Hit::File(path) => {
                 let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                (glyph("◰", MUTED), name, tilde(path.rsplit_once('/').map_or(path, |(dir, _)| dir)))
+                (tile(Icon::File, PILL_TEXT), name, tilde(path.rsplit_once('/').map_or(path, |(dir, _)| dir)))
             }
             Hit::Web(query) => {
                 let site = self.config.search_url.split('/').nth(2).unwrap_or("the web").trim_start_matches("www.").to_string();
-                (glyph("↗", MUTED), format!("Search for “{query}”"), site)
+                (tile(Icon::Globe, PILL_TEXT), format!("Search for “{query}”"), site)
             }
         }
     }
 
-    fn preview(&self) -> Element<'_, Message> {
-        let clip = match self.hit(self.selected) {
-            Some(Hit::Clip(id)) => self.history.get(*id),
-            _ => None,
-        };
-        let Some(clip) = clip else {
-            return container(text("Select a clip to preview it").size(12.5).color(MUTED)).center(Fill).into();
-        };
-        let content: Element<'_, Message> = match clip.kind {
+    fn clip_tile<'a>(&'a self, clip: &Clip) -> Element<'a, Message> {
+        match clip.kind {
             Kind::Image => match &clip.image {
-                Some(key) => image(image::Handle::from_path(self.history.thumb_path(key))).content_fit(ContentFit::Contain).width(Fill).height(Fill).into(),
-                None => Space::new().into(),
+                Some(key) => container(image(image::Handle::from_path(self.history.thumb_path(key))).content_fit(ContentFit::Cover).width(28).height(28))
+                    .clip(true)
+                    .style(|_| container::Style { border: rounded(7.0), ..container::Style::default() })
+                    .into(),
+                None => tile(Icon::Image, PILL_TEXT),
             },
             Kind::Color => {
                 let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
                 let swatch = Color::from_rgba8(r, g, b, a as f32 / 255.0);
-                column![
-                    container(Space::new()).width(Fill).height(96).style(move |_| container::Style {
+                container(Space::new())
+                    .width(28)
+                    .height(28)
+                    .style(move |_| container::Style {
                         background: Some(swatch.into()),
-                        border: Border { color: LINE, width: 1.0, radius: 12.0.into() },
+                        border: Border { color: Color::from_rgba8(255, 255, 255, 0.2), width: 1.0, radius: 7.0.into() },
                         ..container::Style::default()
-                    }),
-                    text(clip.text.clone()).size(20),
-                    text(format!("rgb({r}, {g}, {b})   #{r:02X}{g:02X}{b:02X}   alpha {:.0}%", a as f32 / 2.55)).size(12).color(MUTED),
-                ]
-                .spacing(10)
-                .into()
+                    })
+                    .into()
             }
-            Kind::Files => scrollable(column(clip.text.lines().map(|p| text(tilde(p)).size(12.5).into())).spacing(6)).height(Fill).into(),
-            Kind::Text | Kind::Link => {
-                let shown: String = clip.text.chars().take(6000).collect();
-                let font = if looks_like_code(&clip.text) { Font::MONOSPACE } else { Font::DEFAULT };
-                scrollable(text(shown).size(13).font(font).color(if clip.kind == Kind::Link { ACCENT } else { TEXT })).height(Fill).into()
-            }
-        };
-        let size = match clip.kind {
-            Kind::Image => clip.size.map_or(String::new(), |(w, h)| format!("{w} × {h}")),
-            Kind::Color => clip.color().map_or(String::new(), |[r, g, b, _]| format!("#{r:02X}{g:02X}{b:02X}")),
-            Kind::Files => format!("{} item{}", clip.text.lines().count(), if clip.text.lines().count() == 1 { "" } else { "s" }),
-            _ => {
-                let words = clip.text.split_whitespace().count();
-                format!("{} characters · {words} word{}", clip.text.chars().count(), if words == 1 { "" } else { "s" })
-            }
-        };
-        let meta = column![
-            fact("Source", clip.app.clone().unwrap_or_else(|| "Unknown".into())),
-            fact("Copied", ago(clip.used)),
-            fact("Times copied", clip.count.max(1).to_string()),
-            fact("Size", size),
-        ]
-        .spacing(5);
-        let paste = if self.config.paste_on_enter { "Paste" } else { "Copy" };
-        let actions = row![
-            action(paste, "↵", Message::Activate(self.selected), true),
-            action("Copy", "⌘↵", Message::Copy(clip.id), false),
-            action(if clip.pinned { "Unpin" } else { "Pin" }, "⌘P", Message::Pin(clip.id), false),
-            action("Delete", "⌃X", Message::Delete(clip.id), false),
-        ]
-        .spacing(6);
-        column![
-            container(content).height(Fill).width(Fill).padding(16),
-            divider(),
-            container(column![meta, actions].spacing(12)).padding(14),
-        ]
-        .width(Fill)
-        .into()
+            Kind::Link => tile(Icon::Link, BLUE),
+            Kind::Files => tile(Icon::File, PILL_TEXT),
+            Kind::Text if looks_like_code(&clip.text) => tile(Icon::Code, COPPER),
+            Kind::Text => tile(Icon::Text, PILL_TEXT),
+        }
     }
 
     fn footer(&self) -> Element<'_, Message> {
         let left: Element<'_, Message> = match &self.toast {
-            Some((message, _)) => text(message.clone()).size(12).color(ACCENT).into(),
+            Some((message, _)) => text(message.clone()).size(12).color(VERDIGRIS).into(),
             None => {
                 let mut hints = vec![];
                 if let Some(hit) = self.hit(self.selected) {
@@ -312,18 +418,101 @@ impl Patina {
                         hints.push(key_hint("⌘↵", alt));
                     }
                 }
-                hints.push(key_hint("⇥", if self.mode == Mode::Launcher { "Clipboard" } else { "Launcher" }));
+                hints.push(key_hint("⇥", "Clipboard"));
                 hints.push(key_hint("esc", "Close"));
                 row(hints).spacing(16).into()
             }
         };
-        let mut right = row![].spacing(8).align_y(Vertical::Center);
-        if self.paused {
-            right = right.push(text("Capture paused").size(11.5).color(COPPER));
-        }
-        right = right.push(mark(10.0)).push(text("Patina").size(11.5).color(MUTED));
-        row![left, Space::new().width(Fill), right].align_y(Vertical::Center).padding([0, 16]).height(36).into()
+        let brand = row![mark(10.0), text("Patina").size(11.5).color(MUTED)].spacing(8).align_y(Vertical::Center);
+        row![left, Space::new().width(Fill), brand].align_y(Vertical::Center).padding([0, 18]).height(38).into()
     }
+}
+
+fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scrollable::default(theme, status);
+    for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
+        rail.background = None;
+        rail.border = Border::default();
+        rail.scroller.background = Background::Color(Color::from_rgba8(255, 255, 255, 0.18));
+        rail.scroller.border = rounded(2.0);
+    }
+    style
+}
+
+/// First lines of a text, each cut to `width` characters.
+fn snippet(s: &str, lines: usize, width: usize) -> String {
+    s.trim().lines().filter(|l| !l.trim().is_empty()).take(lines).map(|l| truncate(l.trim_end(), width)).collect::<Vec<_>>().join("\n")
+}
+
+fn clip_subtitle(clip: &Clip) -> String {
+    let kind = match clip.kind {
+        Kind::Text => "Text",
+        Kind::Link => "Link",
+        Kind::Color => "Color",
+        Kind::Image => "Image",
+        Kind::Files => "Files",
+    };
+    let mut parts = vec![clip.app.clone().unwrap_or_else(|| kind.into()), ago(clip.used)];
+    if clip.pinned {
+        parts.push("Pinned".into());
+    }
+    parts.join("  ·  ")
+}
+
+/// A 28×28 dark tile with an icon.
+fn tile<'a>(glyph: Icon, color: Color) -> Element<'a, Message> {
+    container(icons::icon(glyph, 15.0, color))
+        .width(28)
+        .height(28)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(|_| container::Style { background: Some(CARD.into()), border: rounded(7.0), ..container::Style::default() })
+        .into()
+}
+
+/// App without an icon: its initial on a tinted tile.
+fn letter<'a>(name: &str, size: f32) -> Element<'a, Message> {
+    const TINTS: [Color; 5] = [VERDIGRIS, COPPER, Color::from_rgb8(0x7A, 0x9C, 0xF0), Color::from_rgb8(0xC0, 0x84, 0xE0), Color::from_rgb8(0xE0, 0xC0, 0x5A)];
+    let tint = TINTS[name.bytes().map(usize::from).sum::<usize>() % TINTS.len()];
+    let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+    container(text(initial).size(size * 0.5).color(tint))
+        .width(size)
+        .height(size)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(move |_| container::Style { background: Some(Color { a: 0.18, ..tint }.into()), border: rounded(size * 0.25), ..container::Style::default() })
+        .into()
+}
+
+/// The Patina mark: a copper-to-verdigris tile.
+fn mark<'a>(size: f32) -> Element<'a, Message> {
+    container(Space::new())
+        .width(size)
+        .height(size)
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(gradient::Linear::new(std::f32::consts::FRAC_PI_4).add_stop(0.0, COPPER).add_stop(1.0, VERDIGRIS).into())),
+            border: rounded(size * 0.3),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn key_hint<'a>(key: &'a str, label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+    row![
+        container(text(key).size(10.5).color(PILL_TEXT)).padding([1, 6]).style(|_| container::Style {
+            background: Some(CARD.into()),
+            border: rounded(5.0),
+            ..container::Style::default()
+        }),
+        text(label).size(11).color(MUTED),
+    ]
+    .spacing(5)
+    .align_y(Vertical::Center)
+    .into()
+}
+
+fn divider<'a>() -> Element<'a, Message> {
+    container(Space::new()).width(Fill).height(1).style(|_| container::Style { background: Some(LINE.into()), ..container::Style::default() }).into()
 }
 
 fn primary_action(state: &Patina, hit: &Hit) -> String {
@@ -347,6 +536,7 @@ fn alternate_action(hit: &Hit) -> Option<&'static str> {
         _ => None,
     }
 }
+
 
 pub fn command_title(state: &Patina, cmd: Cmd) -> String {
     match cmd {
@@ -405,142 +595,6 @@ pub fn pretty_hotkey(spec: &str) -> String {
     out
 }
 
-fn clip_subtitle(clip: &Clip) -> String {
-    let kind = match clip.kind {
-        Kind::Text => "Text",
-        Kind::Link => "Link",
-        Kind::Color => "Color",
-        Kind::Image => "Image",
-        Kind::Files => "Files",
-    };
-    let mut parts = vec![clip.app.clone().unwrap_or_else(|| kind.into()), ago(clip.used)];
-    if clip.pinned {
-        parts.push("Pinned".into());
-    }
-    parts.join("  ·  ")
-}
-
-fn clip_icon<'a>(history: &History, clip: &Clip) -> Element<'a, Message> {
-    match clip.kind {
-        Kind::Image => match &clip.image {
-            Some(key) => container(image(image::Handle::from_path(history.thumb_path(key))).content_fit(ContentFit::Cover).width(28).height(28))
-                .clip(true)
-                .style(|_| container::Style { border: Border { radius: 6.0.into(), ..Border::default() }, ..container::Style::default() })
-                .into(),
-            None => glyph("▣", MUTED),
-        },
-        Kind::Color => {
-            let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
-            let swatch = Color::from_rgba8(r, g, b, a as f32 / 255.0);
-            container(Space::new())
-                .width(28)
-                .height(28)
-                .style(move |_| container::Style {
-                    background: Some(swatch.into()),
-                    border: Border { color: Color::from_rgba8(255, 255, 255, 0.2), width: 1.0, radius: 7.0.into() },
-                    ..container::Style::default()
-                })
-                .into()
-        }
-        Kind::Link => glyph("://", ACCENT),
-        Kind::Files => glyph("◰", MUTED),
-        Kind::Text if looks_like_code(&clip.text) => glyph("{ }", COPPER),
-        Kind::Text => glyph("Aa", MUTED),
-    }
-}
-
-/// A 28×28 tile with a short symbol.
-fn glyph<'a>(symbol: &'a str, color: Color) -> Element<'a, Message> {
-    container(text(symbol).size(12).color(color))
-        .width(28)
-        .height(28)
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(move |_| container::Style {
-            background: Some(Color { a: 0.12, ..color }.into()),
-            border: Border { radius: 7.0.into(), ..Border::default() },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-/// App without an icon: its initial on a tinted tile.
-fn letter<'a>(name: &str) -> Element<'a, Message> {
-    const TINTS: [Color; 5] = [ACCENT, COPPER, Color::from_rgb8(0x7A, 0x9C, 0xF0), Color::from_rgb8(0xC0, 0x84, 0xE0), Color::from_rgb8(0xE0, 0xC0, 0x5A)];
-    let tint = TINTS[name.bytes().map(usize::from).sum::<usize>() % TINTS.len()];
-    let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    container(text(initial).size(14).color(tint))
-        .width(28)
-        .height(28)
-        .align_x(Horizontal::Center)
-        .align_y(Vertical::Center)
-        .style(move |_| container::Style {
-            background: Some(Color { a: 0.16, ..tint }.into()),
-            border: Border { radius: 7.0.into(), ..Border::default() },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-/// The Patina mark: a copper-to-verdigris tile.
-fn mark<'a>(size: f32) -> Element<'a, Message> {
-    container(Space::new())
-        .width(size)
-        .height(size)
-        .style(move |_| container::Style {
-            background: Some(Background::Gradient(gradient::Linear::new(std::f32::consts::FRAC_PI_4).add_stop(0.0, COPPER).add_stop(1.0, ACCENT).into())),
-            border: Border { radius: (size * 0.3).into(), ..Border::default() },
-            ..container::Style::default()
-        })
-        .into()
-}
-
-fn key_hint<'a>(key: &'a str, label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    row![
-        container(text(key).size(10.5).color(TEXT)).padding([1, 6]).style(|_| container::Style {
-            background: Some(CHIP.into()),
-            border: Border { radius: 4.0.into(), ..Border::default() },
-            ..container::Style::default()
-        }),
-        text(label).size(11.5).color(MUTED),
-    ]
-    .spacing(6)
-    .align_y(Vertical::Center)
-    .into()
-}
-
-fn fact<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-    row![text(label).size(11.5).color(MUTED).width(96), text(value).size(11.5)].into()
-}
-
-fn action<'a>(label: &'a str, key: &'a str, message: Message, primary: bool) -> Element<'a, Message> {
-    button(row![text(label).size(12), text(key).size(10.5).color(if primary { PANEL } else { DIM })].spacing(6).align_y(Vertical::Center))
-        .padding([5, 10])
-        .on_press(message)
-        .style(move |_, status| {
-            let hovered = status == button::Status::Hovered;
-            button::Style {
-                background: Some(Background::Color(match (primary, hovered) {
-                    (true, false) => ACCENT,
-                    (true, true) => Color { a: 0.85, ..ACCENT },
-                    (false, false) => CHIP,
-                    (false, true) => Color::from_rgba8(255, 255, 255, 0.12),
-                })),
-                text_color: if primary { PANEL } else { TEXT },
-                border: Border { radius: 7.0.into(), ..Border::default() },
-                ..button::Style::default()
-            }
-        })
-        .into()
-}
-
-fn divider<'a>() -> Element<'a, Message> {
-    container(Space::new()).width(Fill).height(1).style(|_| container::Style { background: Some(LINE.into()), ..container::Style::default() }).into()
-}
-
-fn vdivider<'a>() -> Element<'a, Message> {
-    container(Space::new()).width(1).height(Fill).style(|_| container::Style { background: Some(LINE.into()), ..container::Style::default() }).into()
-}
 
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max.saturating_sub(1)).collect::<String>() + "…" }
@@ -574,6 +628,7 @@ fn looks_like_code(s: &str) -> bool {
 }
 
 /// Sample history for screenshots (`--demo`). Only fills an empty history.
+
 pub fn seed_demo(history: &mut History) {
     if !history.clips.is_empty() {
         return;
@@ -606,7 +661,15 @@ pub fn seed_demo(history: &mut History) {
     if let Some(id) = history.clips.iter().find(|c| c.text.starts_with("ssh")).map(|c| c.id) {
         history.toggle_pin(id);
     }
+    // Spread the samples over a few days so the day groups show up.
+    let ages = [120, 900, 3_000, 7_000, 30_000, 95_000, 110_000, 200_000, 400_000, 900_000];
+    let now = history::now();
+    for (clip, age) in history.clips.iter_mut().zip(ages) {
+        clip.used = now.saturating_sub(age);
+        clip.created = clip.used;
+    }
 }
+
 
 #[cfg(target_os = "macos")]
 pub fn make_tray(config: &crate::config::Config) -> Option<(tray_icon::TrayIcon, tray_icon::menu::CheckMenuItem)> {

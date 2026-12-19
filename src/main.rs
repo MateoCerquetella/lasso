@@ -4,6 +4,7 @@ mod apps;
 mod calc;
 mod config;
 mod history;
+mod icons;
 mod platform;
 mod search;
 mod view;
@@ -22,8 +23,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub const WIDTH: f32 = 760.0;
-pub const HEIGHT: f32 = 480.0;
 pub const ROW_H: f32 = 44.0;
 pub const HEADER_H: f32 = 28.0;
 pub const LIST_PAD: f32 = 6.0;
@@ -210,6 +209,10 @@ pub struct Patina {
     pub selected: usize,
     scroll_y: f32,
     view_h: f32,
+    scroll_x: f32,
+    view_w: f32,
+    /// Top padding that keeps content below the menu bar / notch.
+    pub inset: f32,
     files: Vec<String>,
     file_gen: u64,
     pub previous: Option<Frontmost>,
@@ -292,6 +295,9 @@ impl Patina {
             selected: 0,
             scroll_y: 0.0,
             view_h: 0.0,
+            scroll_x: 0.0,
+            view_w: 0.0,
+            inset: 0.0,
             files: Vec::new(),
             file_gen: 0,
             previous: None,
@@ -392,8 +398,9 @@ impl Patina {
                 operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)
             }
             Message::Scrolled(viewport) => {
-                self.scroll_y = viewport.absolute_offset().y;
-                self.view_h = viewport.bounds().height;
+                let offset = viewport.absolute_offset();
+                (self.scroll_x, self.scroll_y) = (offset.x, offset.y);
+                (self.view_w, self.view_h) = (viewport.bounds().width, viewport.bounds().height);
                 Task::none()
             }
             Message::Icons(icons) => {
@@ -561,11 +568,7 @@ impl Patina {
         self.at_login = platform::launches_at_login();
         self.refresh();
         platform::activate_self();
-        let place = match platform::panel_origin(WIDTH, HEIGHT) {
-            Some((x, y)) => window::move_to(id, Point::new(x, y)),
-            None => Task::none(),
-        };
-        place
+        self.place(id)
             .chain(window::set_mode(id, window::Mode::Windowed))
             .chain(window::gain_focus(id))
             .chain(operation::focus(QUERY_ID))
@@ -596,7 +599,23 @@ impl Patina {
         self.filter = Filter::All;
         self.selected = 0;
         self.refresh();
-        Task::batch([operation::focus(QUERY_ID), operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)])
+        let place = match self.window {
+            Some(id) if self.visible => self.place(id),
+            _ => Task::none(),
+        };
+        place.chain(Task::batch([operation::focus(QUERY_ID), operation::snap_to(LIST_ID, scrollable::RelativeOffset::START)]))
+    }
+
+    /// Sizes the window for the current mode and hangs it from the top of the screen under the mouse.
+    fn place(&mut self, id: window::Id) -> Task<Message> {
+        let body = view::body_size(self.mode);
+        let origin = platform::panel_origin(body.width + 2.0 * view::EAR);
+        self.inset = origin.map_or(0.0, |(_, _, inset)| inset);
+        let resize = window::resize(id, view::panel_size(self.mode, self.inset));
+        match origin {
+            Some((x, y, _)) => resize.chain(window::move_to(id, Point::new(x, y))),
+            None => resize,
+        }
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -665,17 +684,23 @@ impl Patina {
         sections
     }
 
+    /// Pinned first, then by day: Today, Yesterday, This Week, Older.
     fn clipboard_results(&self) -> Vec<(&'static str, Vec<Hit>)> {
         let words = search::words(&self.query);
-        let matching = |pinned: bool| -> Vec<Hit> {
-            self.history
-                .clips
-                .iter()
-                .filter(|c| c.pinned == pinned && self.filter.accepts(c) && search::clip_matches(c, &words))
-                .map(|c| Hit::Clip(c.id))
-                .collect()
-        };
-        vec![("Pinned", matching(true)), ("History", matching(false))]
+        let midnight = history::local_midnight(history::now());
+        let mut groups: Vec<(&'static str, Vec<Hit>)> =
+            ["Pinned", "Today", "Yesterday", "This Week", "Older"].into_iter().map(|t| (t, Vec::new())).collect();
+        for clip in self.history.clips.iter().filter(|c| self.filter.accepts(c) && search::clip_matches(c, &words)) {
+            let group = match clip.used {
+                _ if clip.pinned => 0,
+                t if t >= midnight => 1,
+                t if t >= midnight.saturating_sub(86_400) => 2,
+                t if t >= midnight.saturating_sub(6 * 86_400) => 3,
+                _ => 4,
+            };
+            groups[group].1.push(Hit::Clip(clip.id));
+        }
+        groups
     }
 
     fn uses(&self, app: usize) -> u32 {
@@ -708,6 +733,8 @@ impl Patina {
             }
             (Key::Named(Named::ArrowDown), _) => step(self, 1),
             (Key::Named(Named::ArrowUp), _) => step(self, -1),
+            (Key::Named(Named::ArrowRight), _) if self.mode == Mode::Clipboard => step(self, 1),
+            (Key::Named(Named::ArrowLeft), _) if self.mode == Mode::Clipboard => step(self, -1),
             (Key::Named(Named::PageDown), _) => step(self, 8),
             (Key::Named(Named::PageUp), _) => step(self, -8),
             (_, Some("n" | "j")) if mods.control() => step(self, 1),
@@ -740,8 +767,37 @@ impl Patina {
         }
     }
 
-    /// Keeps the selected row inside the scrolled viewport.
+    /// Keeps the selection inside the scrolled viewport: rows in the launcher, cards in the shelf.
     fn scroll_into_view(&self) -> Task<Message> {
+        if self.mode == Mode::Clipboard {
+            let mut x = view::STRIP_PAD;
+            let mut index = 0;
+            for (_, hits) in &self.sections {
+                for _ in hits {
+                    if index == self.selected {
+                        let width = if self.view_w > 0.0 { self.view_w } else { view::body_size(Mode::Clipboard).width };
+                        let (left, right) = (x, x + view::CARD_W);
+                        let target = if left < self.scroll_x + view::STRIP_PAD {
+                            Some((left - view::STRIP_PAD).max(0.0))
+                        } else if right > self.scroll_x + width - view::STRIP_PAD {
+                            Some(right - width + view::STRIP_PAD)
+                        } else {
+                            None
+                        };
+                        return match target {
+                            Some(x) => operation::scroll_to(LIST_ID, scrollable::AbsoluteOffset { x, y: 0.0 }),
+                            None => Task::none(),
+                        };
+                    }
+                    x += view::CARD_W + view::CARD_GAP;
+                    index += 1;
+                }
+                if !hits.is_empty() {
+                    x += view::GROUP_GAP - view::CARD_GAP;
+                }
+            }
+            return Task::none();
+        }
         let mut y = LIST_PAD;
         let mut index = 0;
         for (_, hits) in &self.sections {
@@ -749,8 +805,7 @@ impl Patina {
             for _ in hits {
                 if index == self.selected {
                     let (top, bottom) = (y, y + ROW_H);
-                    let fallback = if self.mode == Mode::Launcher { HEIGHT - 98.0 } else { HEIGHT - 137.0 };
-                    let height = if self.view_h > 0.0 { self.view_h } else { fallback };
+                    let height = if self.view_h > 0.0 { self.view_h } else { view::body_size(Mode::Launcher).height - 94.0 };
                     let target = if top - HEADER_H < self.scroll_y {
                         Some((top - HEADER_H - LIST_PAD).max(0.0))
                     } else if bottom > self.scroll_y + height {

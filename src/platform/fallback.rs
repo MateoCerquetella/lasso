@@ -68,7 +68,7 @@ pub fn frontmost() -> Option<Frontmost> {
     None
 }
 pub fn init_app() {}
-pub fn panel_origin(_width: f32, _height: f32) -> Option<(f32, f32)> {
+pub fn panel_origin(_width: f32) -> Option<(f32, f32, f32)> {
     None
 }
 pub fn activate_self() {}

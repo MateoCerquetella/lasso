@@ -72,6 +72,20 @@ pub struct History {
     pub max: usize,
 }
 
+/// Unix time of the most recent local midnight.
+pub fn local_midnight(now: u64) -> u64 {
+    #[cfg(unix)]
+    {
+        let t = now as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if !unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            let since = tm.tm_hour as u64 * 3600 + tm.tm_min as u64 * 60 + tm.tm_sec as u64;
+            return now.saturating_sub(since);
+        }
+    }
+    now - now % 86_400
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
