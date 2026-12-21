@@ -27,6 +27,7 @@ A black shelf that hangs from the top of your screen (around the notch), with tw
 - **Notch shelf**: drops from the top of the screen under your mouse, works over full-screen apps and on every Space, and hides when you click away. It's a menu-bar app with no Dock icon.
 - **Fast**: the strip only builds the cards you can see, search runs on text prepared once, the history is written in the background, and paste fires as soon as your app is back in front. See [Speed](#speed).
 - **Updates in one click**: Lasso checks GitHub for a new version now and then. When there is one, an **Update** button shows up in the panel (and in the menu bar). It downloads the release, checks it's signed by Lasso's certificate, swaps the app and restarts it, with no Terminal involved.
+- **Light and dark**: toggle the panel between dark and light from the moon/sun button in the header, by typing "theme" in the launcher, or from the menu bar. Lasso remembers the choice.
 - **Keyboard first**: `←→` through cards, `↑↓` (or `⌃N`/`⌃P`) through rows, `⌘1`–`⌘9` to pick one, `⇥` to switch modes, `⌃X` to delete a clip, `⌘,` for settings, `esc` to clear the query and then close.
 
 ## Install

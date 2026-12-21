@@ -18,6 +18,10 @@ shoot calculator --show --query "(12+30)*2.5"
 shoot apps --show --query "term"
 shoot clipboard --clipboard
 shoot clipboard-search --clipboard --query "rgb"
+# The light theme renders the same screens.
+printf '{"theme":"light"}' > "$LASSO_HOME/ui.json"
+shoot launcher-light --show
+shoot clipboard-light --clipboard
 # Dragged tall: the shelf shows every clip as a grid.
 printf '{"shelf_height":640,"tall_height":640}' > "$LASSO_HOME/ui.json"
 shoot clipboard-grid --clipboard

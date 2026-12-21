@@ -24,9 +24,11 @@ pub enum Icon {
     StarFill,
     Trash,
     Gear,
+    Sun,
+    Moon,
 }
 
-const ALL: [Icon; 16] = [
+const ALL: [Icon; 18] = [
     Icon::Search,
     Icon::Text,
     Icon::Link,
@@ -43,6 +45,8 @@ const ALL: [Icon; 16] = [
     Icon::StarFill,
     Icon::Trash,
     Icon::Gear,
+    Icon::Sun,
+    Icon::Moon,
 ];
 
 const STAR: &str = "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z";
@@ -65,6 +69,8 @@ fn body(icon: Icon) -> String {
         Icon::StarFill => format!(r##"<path d="{STAR}" fill="#fff"/>"##),
         Icon::Trash => r#"<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10.5 11v5M13.5 11v5"/>"#.into(),
         Icon::Gear => r#"<circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4L6 18M18 18l-1.6-1.6M7.6 7.6L6 6"/>"#.into(),
+        Icon::Sun => r#"<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/>"#.into(),
+        Icon::Moon => r#"<path d="M20.5 14.6A8.7 8.7 0 0 1 9.4 3.5a8.7 8.7 0 1 0 11.1 11.1z"/>"#.into(),
     }
 }
 
@@ -90,15 +96,15 @@ pub fn icon<'a>(icon: Icon, size: f32, color: Color) -> Element<'a, Message> {
 
 static EARS: LazyLock<[svg::Handle; 2]> = LazyLock::new(|| {
     ["M0 0H24V24A24 24 0 0 0 0 0Z", "M24 0H0V24A24 24 0 0 1 24 0Z"].map(|path| {
-        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="#000"/></svg>"##);
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{path}" fill="#fff"/></svg>"##);
         svg::Handle::from_memory(svg.into_bytes())
     })
 });
 
 /// The notch "ear": fills the corner between the screen's top edge and the shelf's side,
 /// so the shelf reads as hanging from the top of the screen.
-pub fn ear<'a>(size: f32, left: bool) -> Element<'a, Message> {
-    svg(EARS[usize::from(!left)].clone()).width(size).height(size).into()
+pub fn ear<'a>(size: f32, left: bool, color: Color) -> Element<'a, Message> {
+    svg(EARS[usize::from(!left)].clone()).width(size).height(size).style(move |_, _| svg::Style { color: Some(color) }).into()
 }
 
 #[cfg(test)]

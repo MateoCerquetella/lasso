@@ -91,6 +91,7 @@ pub enum Cmd {
     TogglePause,
     ClearHistory,
     LaunchAtLogin,
+    ToggleTheme,
     OpenSettings,
     ReloadSettings,
     SleepDisplay,
@@ -99,11 +100,12 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    const ALL: [Cmd; 9] = [
+    const ALL: [Cmd; 10] = [
         Cmd::ClipboardHistory,
         Cmd::TogglePause,
         Cmd::ClearHistory,
         Cmd::LaunchAtLogin,
+        Cmd::ToggleTheme,
         Cmd::OpenSettings,
         Cmd::ReloadSettings,
         Cmd::SleepDisplay,
@@ -118,6 +120,7 @@ impl Cmd {
             Cmd::TogglePause => "stop start capture privacy",
             Cmd::ClearHistory => "delete wipe erase",
             Cmd::LaunchAtLogin => "startup boot open",
+            Cmd::ToggleTheme => "light dark appearance mode color scheme",
             Cmd::OpenSettings => "preferences config hotkey",
             Cmd::ReloadSettings => "preferences config refresh",
             Cmd::SleepDisplay => "screen lock",
@@ -192,11 +195,12 @@ pub struct Drag {
 struct UiState {
     shelf_height: f32,
     tall_height: f32,
+    theme: view::Theme,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        Self { shelf_height: view::COMPACT_H, tall_height: view::TALL_H }
+        Self { shelf_height: view::COMPACT_H, tall_height: view::TALL_H, theme: view::Theme::Dark }
     }
 }
 
@@ -274,6 +278,8 @@ pub struct Lasso {
     pub armed_clear: bool,
     pub toast: Option<(String, Instant)>,
     pub at_login: bool,
+    /// Dark or light panel; toggled from the header, the launcher or the menu bar.
+    pub theme: view::Theme,
     /// The clipboard shelf's height, dragged by its bottom edge; `tall_h` is where a click expands it to.
     pub shelf_h: f32,
     tall_h: f32,
@@ -296,8 +302,8 @@ fn main() -> iced::Result {
     let mut daemon = iced::daemon(Lasso::boot, Lasso::update, Lasso::view)
         .title(|_: &Lasso, _| "Lasso".to_string())
         .subscription(Lasso::subscription)
-        .theme(|_: &Lasso, _| iced::Theme::Dark)
-        .style(|_, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: view::TEXT })
+        .theme(|state: &Lasso, _| state.theme.iced())
+        .style(|state: &Lasso, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: state.theme.palette().text })
         .default_font(view::FONT);
     for font in view::FONTS {
         daemon = daemon.font(font);
@@ -438,6 +444,7 @@ impl Lasso {
             armed_clear: false,
             toast: error.map(|e| (e, Instant::now() + Duration::from_secs(8))),
             at_login: platform::launches_at_login(),
+            theme: ui.theme,
             shelf_h: ui.shelf_height.max(view::COMPACT_H),
             tall_h: ui.tall_height.max(view::COMPACT_H + view::EXPAND_AT),
             room: 0.0,
@@ -498,6 +505,7 @@ impl Lasso {
                     Task::none()
                 }
                 "settings" => self.run_command(Cmd::OpenSettings),
+                "theme" => self.run_command(Cmd::ToggleTheme),
                 // Open the launcher too, so the check's result and the download show somewhere.
                 "update" => {
                     let show = if self.visible { Task::none() } else { self.show(Mode::Launcher) };
@@ -773,10 +781,22 @@ impl Lasso {
     }
 
     fn save_ui(&self) {
-        let state = UiState { shelf_height: self.shelf_h, tall_height: self.tall_h };
+        let state = UiState { shelf_height: self.shelf_h, tall_height: self.tall_h, theme: self.theme };
         if let Ok(json) = serde_json::to_vec(&state) {
             history::write_in_background(self.history.dir.join("ui.json"), json);
         }
+    }
+
+    fn set_theme(&mut self, theme: view::Theme) {
+        if self.theme == theme {
+            return;
+        }
+        self.theme = theme;
+        #[cfg(target_os = "macos")]
+        if let Some(tray) = &self.tray {
+            tray.light_theme.set_checked(theme == view::Theme::Light);
+        }
+        self.save_ui();
     }
 
     /// Asks GitHub for the latest release in the background.
@@ -795,7 +815,7 @@ impl Lasso {
         self.register_hotkeys();
         #[cfg(target_os = "macos")]
         {
-            self.tray = view::make_tray(&self.config);
+            self.tray = view::make_tray(&self.config, self.theme);
         }
         let icons = self.scan_apps();
         // Create the panel hidden now so the first hotkey press is instant.
@@ -1381,6 +1401,10 @@ impl Lasso {
                 platform::launch_at_login(!self.at_login);
                 self.at_login = platform::launches_at_login();
                 self.refresh();
+                Task::none()
+            }
+            Cmd::ToggleTheme => {
+                self.set_theme(self.theme.toggled());
                 Task::none()
             }
             Cmd::OpenSettings => {

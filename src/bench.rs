@@ -40,7 +40,7 @@ fn frame_cost() {
     let _guard = rt.enter();
     let mut renderer = rt.block_on(iced::Renderer::new(view::FONT, iced::Pixels(14.0), Some("tiny-skia"))).expect("renderer");
     let theme = iced::Theme::Dark;
-    let style = iced_core::renderer::Style { text_color: view::TEXT };
+    let style = iced_core::renderer::Style { text_color: view::Theme::Dark.palette().text };
     let window = iced::window::Id::unique();
 
     // The clipboard shelf as a strip, then dragged tall into the grid, then the launcher.

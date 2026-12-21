@@ -22,19 +22,128 @@ pub const FONTS: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
-pub const TEXT: Color = Color::from_rgb8(0xF5, 0xF5, 0xF7);
-const SECONDARY: Color = Color::from_rgb8(0xD1, 0xD1, 0xD6);
-const MUTED: Color = Color::from_rgb8(0x8E, 0x8E, 0x93);
-const DIM: Color = Color::from_rgb8(0x63, 0x63, 0x66);
-const SHELF: Color = Color::BLACK;
-const RAISED: Color = Color::from_rgb8(0x1C, 0x1C, 0x1E);
-const RAISED_HOVER: Color = Color::from_rgb8(0x2C, 0x2C, 0x2E);
-const LINE: Color = Color::from_rgba8(255, 255, 255, 0.08);
+/// Dark or light appearance for the whole panel. Saved in `ui.json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Theme {
+    pub fn toggled(self) -> Self {
+        match self {
+            Theme::Dark => Theme::Light,
+            Theme::Light => Theme::Dark,
+        }
+    }
+
+    pub fn palette(self) -> &'static Palette {
+        match self {
+            Theme::Dark => &DARK,
+            Theme::Light => &LIGHT,
+        }
+    }
+
+    pub fn iced(self) -> iced::Theme {
+        match self {
+            Theme::Dark => iced::Theme::Dark,
+            Theme::Light => iced::Theme::Light,
+        }
+    }
+}
+
+/// Every color the panel draws with. Keep the semantic names here: the views pick from
+/// the palette, so changing the theme never touches layout.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    /// Primary text.
+    pub text: Color,
+    /// Secondary text and most icons.
+    pub secondary: Color,
+    /// Subtitles, labels and placeholders.
+    pub muted: Color,
+    /// The quietest text, like shortcut numbers.
+    pub dim: Color,
+    /// The shelf behind everything.
+    pub shelf: Color,
+    /// Cards, pills and icon buttons at rest.
+    pub raised: Color,
+    /// Their hover state and the small chips inside cards.
+    pub raised_hover: Color,
+    /// Hairline dividers.
+    pub line: Color,
+    pub blue: Color,
+    pub blue_hover: Color,
+    pub orange: Color,
+    pub green: Color,
+    pub purple: Color,
+    pub yellow: Color,
+    /// Text selection in the search field.
+    pub selection: Color,
+    /// Highlight behind the selected launcher row.
+    pub row_selected: Color,
+    /// Thin scrollbar thumb.
+    pub scrollbar: Color,
+    /// Outline around a color swatch tile.
+    pub swatch_border: Color,
+    /// Round pin and delete buttons on the selected card.
+    pub action_bg: Color,
+    /// Text on a solid (active) pill.
+    pub on_active: Color,
+    /// Counts on a solid (active) pill.
+    pub on_active_muted: Color,
+}
+
 /// macOS selection blue.
-const BLUE: Color = Color::from_rgb8(0x0A, 0x84, 0xFF);
-const ORANGE: Color = Color::from_rgb8(0xFF, 0x9F, 0x0A);
-const GREEN: Color = Color::from_rgb8(0x30, 0xD1, 0x58);
-const PURPLE: Color = Color::from_rgb8(0xBF, 0x5A, 0xF2);
+const DARK: Palette = Palette {
+    text: Color::from_rgb8(0xF5, 0xF5, 0xF7),
+    secondary: Color::from_rgb8(0xD1, 0xD1, 0xD6),
+    muted: Color::from_rgb8(0x8E, 0x8E, 0x93),
+    dim: Color::from_rgb8(0x63, 0x63, 0x66),
+    shelf: Color::BLACK,
+    raised: Color::from_rgb8(0x1C, 0x1C, 0x1E),
+    raised_hover: Color::from_rgb8(0x2C, 0x2C, 0x2E),
+    line: Color::from_rgba8(255, 255, 255, 0.08),
+    blue: Color::from_rgb8(0x0A, 0x84, 0xFF),
+    blue_hover: Color::from_rgb8(0x40, 0x9C, 0xFF),
+    orange: Color::from_rgb8(0xFF, 0x9F, 0x0A),
+    green: Color::from_rgb8(0x30, 0xD1, 0x58),
+    purple: Color::from_rgb8(0xBF, 0x5A, 0xF2),
+    yellow: Color::from_rgb8(0xFF, 0xD6, 0x0A),
+    selection: Color::from_rgba8(0x0A, 0x84, 0xFF, 0.45),
+    row_selected: Color::from_rgba8(255, 255, 255, 0.10),
+    scrollbar: Color::from_rgba8(255, 255, 255, 0.16),
+    swatch_border: Color::from_rgba8(255, 255, 255, 0.20),
+    action_bg: Color::from_rgb8(0x3A, 0x3A, 0x3C),
+    on_active: Color::BLACK,
+    on_active_muted: Color::from_rgb8(0x6E, 0x6E, 0x73),
+};
+
+const LIGHT: Palette = Palette {
+    text: Color::from_rgb8(0x1C, 0x1C, 0x1E),
+    secondary: Color::from_rgb8(0x3A, 0x3A, 0x3C),
+    muted: Color::from_rgb8(0x6E, 0x6E, 0x73),
+    dim: Color::from_rgb8(0x9A, 0x9A, 0xA1),
+    shelf: Color::from_rgb8(0xF2, 0xF2, 0xF4),
+    raised: Color::from_rgb8(0xFF, 0xFF, 0xFF),
+    raised_hover: Color::from_rgb8(0xE6, 0xE6, 0xEB),
+    line: Color::from_rgba8(0, 0, 0, 0.10),
+    blue: Color::from_rgb8(0x00, 0x7A, 0xFF),
+    blue_hover: Color::from_rgb8(0x00, 0x66, 0xE0),
+    orange: Color::from_rgb8(0xB4, 0x53, 0x09),
+    green: Color::from_rgb8(0x1A, 0x7F, 0x37),
+    purple: Color::from_rgb8(0x89, 0x44, 0xAB),
+    yellow: Color::from_rgb8(0xA1, 0x62, 0x07),
+    selection: Color::from_rgba8(0x00, 0x7A, 0xFF, 0.30),
+    row_selected: Color::from_rgba8(0, 0, 0, 0.06),
+    scrollbar: Color::from_rgba8(0, 0, 0, 0.18),
+    swatch_border: Color::from_rgba8(0, 0, 0, 0.14),
+    action_bg: Color::from_rgb8(0x8E, 0x8E, 0x93),
+    on_active: Color::WHITE,
+    on_active_muted: Color::from_rgb8(0xB4, 0xB4, 0xBA),
+};
 
 /// Width of the curved corners joining the shelf to the screen's top edge.
 pub const EAR: f32 = 14.0;
@@ -141,12 +250,33 @@ struct Ink {
     text: Color,
     muted: Color,
     chip: Color,
+    action: Color,
 }
 
-const ON_DARK: Ink = Ink { text: TEXT, muted: MUTED, chip: RAISED_HOVER };
-const ON_PHOTO: Ink = Ink { text: Color::WHITE, muted: Color::from_rgba8(255, 255, 255, 0.78), chip: Color::from_rgba8(0, 0, 0, 0.45) };
-const ON_LIGHT: Ink = Ink { text: Color::from_rgba8(0, 0, 0, 0.88), muted: Color::from_rgba8(0, 0, 0, 0.55), chip: Color::from_rgba8(0, 0, 0, 0.12) };
-const ON_COLOR: Ink = Ink { text: Color::WHITE, muted: Color::from_rgba8(255, 255, 255, 0.75), chip: Color::from_rgba8(0, 0, 0, 0.22) };
+impl Ink {
+    const ON_PHOTO: Ink = Ink {
+        text: Color::WHITE,
+        muted: Color::from_rgba8(255, 255, 255, 0.78),
+        chip: Color::from_rgba8(0, 0, 0, 0.45),
+        action: Color::from_rgba8(0, 0, 0, 0.5),
+    };
+    const ON_LIGHT: Ink = Ink {
+        text: Color::from_rgba8(0, 0, 0, 0.88),
+        muted: Color::from_rgba8(0, 0, 0, 0.55),
+        chip: Color::from_rgba8(0, 0, 0, 0.12),
+        action: Color::from_rgba8(0, 0, 0, 0.5),
+    };
+    const ON_COLOR: Ink = Ink {
+        text: Color::WHITE,
+        muted: Color::from_rgba8(255, 255, 255, 0.75),
+        chip: Color::from_rgba8(0, 0, 0, 0.22),
+        action: Color::from_rgba8(0, 0, 0, 0.5),
+    };
+}
+
+fn card_ink(p: &Palette) -> Ink {
+    Ink { text: p.text, muted: p.muted, chip: p.raised_hover, action: p.action_bg }
+}
 
 impl Lasso {
     pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
@@ -155,8 +285,9 @@ impl Lasso {
             // text keeps the font system loaded, so the first open doesn't pay for it.
             return text(".").size(1).color(Color::TRANSPARENT).into();
         }
+        let p = *self.theme.palette();
         let body: Element<'_, Message> = match self.mode {
-            Mode::Launcher => column![self.header(), divider(), container(self.list()).height(Fill), divider(), self.footer()].into(),
+            Mode::Launcher => column![self.header(), divider(p), container(self.list()).height(Fill), divider(p), self.footer()].into(),
             Mode::Clipboard => {
                 let cards = if self.expanded() { self.grid() } else { self.strip() };
                 column![self.header(), self.pills(), container(cards).height(Fill), self.grabber()].into()
@@ -166,19 +297,20 @@ impl Lasso {
             .width(Fill)
             .height(Fill)
             .padding(Padding { top: self.inset, ..Padding::ZERO })
-            .style(|_| container::Style {
-                background: Some(SHELF.into()),
+            .style(move |_| container::Style {
+                background: Some(p.shelf.into()),
                 border: Border {
                     radius: Radius { top_left: 0.0, top_right: 0.0, bottom_right: SHELF_RADIUS, bottom_left: SHELF_RADIUS },
                     ..Border::default()
                 },
-                text_color: Some(TEXT),
+                text_color: Some(p.text),
                 ..container::Style::default()
             });
-        row![icons::ear(EAR, true), shelf, icons::ear(EAR, false)].into()
+        row![icons::ear(EAR, true, p.shelf), shelf, icons::ear(EAR, false, p.shelf)].into()
     }
 
     fn header(&self) -> Element<'_, Message> {
+        let p = *self.theme.palette();
         let launcher = self.mode == Mode::Launcher;
         let placeholder = if launcher { "Search apps, files, clipboard, or type math" } else { "Search" };
         let input = text_input(placeholder, &self.query)
@@ -187,13 +319,13 @@ impl Lasso {
             .size(if launcher { 20 } else { 16 })
             .font(FONT)
             .padding(0)
-            .style(|_, _| text_input::Style {
+            .style(move |_, _| text_input::Style {
                 background: Background::Color(Color::TRANSPARENT),
                 border: Border::default(),
-                icon: MUTED,
-                placeholder: MUTED,
-                value: TEXT,
-                selection: Color { a: 0.45, ..BLUE },
+                icon: p.muted,
+                placeholder: p.muted,
+                value: p.text,
+                selection: p.selection,
             });
         let mut right = row![].spacing(8).align_y(Vertical::Center);
         if let Some(release) = &self.update {
@@ -202,11 +334,11 @@ impl Lasso {
                 button(container(text(label).size(12).font(SEMIBOLD).color(Color::WHITE)).height(32).align_y(Vertical::Center))
                     .padding([0, 14])
                     .on_press_maybe((!self.updating).then_some(Message::Run(Cmd::Update)))
-                    .style(|_, status| button::Style {
+                    .style(move |_, status| button::Style {
                         background: Some(Background::Color(match status {
-                            button::Status::Hovered => Color::from_rgb8(0x40, 0x9C, 0xFF),
-                            button::Status::Disabled => RAISED_HOVER,
-                            _ => BLUE,
+                            button::Status::Hovered => p.blue_hover,
+                            button::Status::Disabled => p.action_bg,
+                            _ => p.blue,
                         })),
                         border: rounded(16.0),
                         ..button::Style::default()
@@ -215,21 +347,23 @@ impl Lasso {
         }
         if self.paused {
             right = right.push(
-                container(text("Paused").size(12).font(SEMIBOLD).color(ORANGE)).padding([5, 10]).style(|_| container::Style {
-                    background: Some(Color { a: 0.16, ..ORANGE }.into()),
+                container(text("Paused").size(12).font(SEMIBOLD).color(p.orange)).padding([5, 10]).style(move |_| container::Style {
+                    background: Some(Color { a: 0.16, ..p.orange }.into()),
                     border: rounded(13.0),
                     ..container::Style::default()
                 }),
             );
         }
         right = if launcher {
-            right.push(circle(Icon::Clipboard, Message::SetMode(Mode::Clipboard)))
+            right.push(circle(Icon::Clipboard, Message::SetMode(Mode::Clipboard), p))
         } else {
             let pause = if self.paused { Icon::Play } else { Icon::Pause };
-            right.push(circle(Icon::Search, Message::SetMode(Mode::Launcher))).push(circle(pause, Message::Run(Cmd::TogglePause)))
+            right.push(circle(Icon::Search, Message::SetMode(Mode::Launcher), p)).push(circle(pause, Message::Run(Cmd::TogglePause), p))
         };
-        right = right.push(circle(Icon::Gear, Message::Run(Cmd::OpenSettings)));
-        row![icons::icon(Icon::Search, if launcher { 20.0 } else { 17.0 }, MUTED), input, right]
+        let theme_icon = if self.theme == Theme::Light { Icon::Moon } else { Icon::Sun };
+        right = right.push(circle(theme_icon, Message::Run(Cmd::ToggleTheme), p));
+        right = right.push(circle(Icon::Gear, Message::Run(Cmd::OpenSettings), p));
+        row![icons::icon(Icon::Search, if launcher { 20.0 } else { 17.0 }, p.muted), input, right]
             .spacing(12)
             .align_y(Vertical::Center)
             .padding([0, 18])
@@ -238,11 +372,12 @@ impl Lasso {
     }
 
     fn pills(&self) -> Element<'_, Message> {
+        let p = *self.theme.palette();
         let starred = self.filter == Filter::Pinned;
-        let star = button(container(icons::icon(if starred { Icon::StarFill } else { Icon::Star }, 15.0, if starred { Color::BLACK } else { SECONDARY })).center(34))
+        let star = button(container(icons::icon(if starred { Icon::StarFill } else { Icon::Star }, 15.0, if starred { p.on_active } else { p.secondary })).center(34))
             .padding(0)
             .on_press(Message::SetFilter(if starred { Filter::All } else { Filter::Pinned }))
-            .style(move |_, status| pill_style(starred, status));
+            .style(move |_, status| pill_style(starred, status, p));
         let mut pills = Row::new().spacing(8).align_y(Vertical::Center).push(star);
         for filter in [Filter::All, Filter::Text, Filter::Links, Filter::Images, Filter::Files, Filter::Colors] {
             let count = self.counts[filter as usize];
@@ -250,34 +385,35 @@ impl Lasso {
             if filter != Filter::All && count == 0 && !active {
                 continue;
             }
-            let mut label = row![text(filter.label()).size(13).font(SEMIBOLD).color(if active { Color::BLACK } else { TEXT })]
+            let mut label = row![text(filter.label()).size(13).font(SEMIBOLD).color(if active { p.on_active } else { p.text })]
                 .spacing(6)
                 .align_y(Vertical::Center);
             if filter != Filter::All {
-                label = label.push(text(count.to_string()).size(12).font(MEDIUM).color(if active { Color::from_rgb8(0x6E, 0x6E, 0x73) } else { MUTED }));
+                label = label.push(text(count.to_string()).size(12).font(MEDIUM).color(if active { p.on_active_muted } else { p.muted }));
             }
             pills = pills.push(
                 button(container(label).height(34).align_y(Vertical::Center))
                     .padding([0, 15])
                     .on_press(Message::SetFilter(filter))
-                    .style(move |_, status| pill_style(active, status)),
+                    .style(move |_, status| pill_style(active, status, p)),
             );
         }
         // Status lines ("Cleared 12 items", update progress) sit at the end of the pill row.
         if let Some((message, _)) = &self.toast {
-            pills = pills.push(Space::new().width(Fill)).push(text(message.clone()).size(12).font(MEDIUM).color(GREEN).wrapping(text::Wrapping::None));
+            pills = pills.push(Space::new().width(Fill)).push(text(message.clone()).size(12).font(MEDIUM).color(p.green).wrapping(text::Wrapping::None));
         }
         container(pills).padding([0, 18]).height(40).align_y(Vertical::Center).into()
     }
 
     fn empty(&self) -> Element<'_, Message> {
+        let p = *self.theme.palette();
         let (title, detail) = if self.query.is_empty() && self.filter == Filter::All {
             ("Nothing copied yet", "Copy text, links, images, files or colors. Everything stays on this Mac.")
         } else {
             ("No matches", "Try other words or another filter.")
         };
         container(
-            column![icons::icon(Icon::Clipboard, 22.0, DIM), text(title).size(14).font(SEMIBOLD), text(detail).size(12).color(MUTED)]
+            column![icons::icon(Icon::Clipboard, 22.0, p.dim), text(title).size(14).font(SEMIBOLD).color(p.text), text(detail).size(12).color(p.muted)]
                 .spacing(6)
                 .align_x(Horizontal::Center),
         )
@@ -287,7 +423,8 @@ impl Lasso {
 
     /// The bottom edge: drag it to resize the shelf, click it to flip between strip and grid.
     fn grabber(&self) -> Element<'_, Message> {
-        let color = if self.drag.is_some() { SECONDARY } else { DIM };
+        let p = *self.theme.palette();
+        let color = if self.drag.is_some() { p.secondary } else { p.dim };
         let handle = container(Space::new()).width(40).height(5).style(move |_| container::Style {
             background: Some(color.into()),
             border: rounded(2.5),
@@ -317,6 +454,7 @@ impl Lasso {
         if self.sections.is_empty() {
             return self.empty();
         }
+        let p = *self.theme.palette();
         let width = grid_card_w();
         let step = CARD_H + CARD_GAP;
         let (lo, hi) = (self.scroll_y - OVERSCAN * step, self.scroll_y + self.grid_view_h() + OVERSCAN * step);
@@ -346,19 +484,26 @@ impl Lasso {
                 if last + 1 < rows {
                     lines = lines.push(Space::new().height((rows - 1 - last) as f32 * step - CARD_GAP));
                 }
-                let label = container(text(title.as_str()).size(12).font(SEMIBOLD).color(MUTED)).height(LABEL_H);
+                let label = container(text(title.as_str()).size(12).font(SEMIBOLD).color(p.muted)).height(LABEL_H);
                 groups = groups.push(column![label, lines].spacing(LABEL_GAP));
             }
             y += height + GROUP_GAP;
             index += n;
         }
-        scrollable(groups).id(LIST_ID).on_scroll(Message::Scrolled).width(Fill).height(Fill).style(thin_scrollbar).into()
+        scrollable(groups)
+            .id(LIST_ID)
+            .on_scroll(Message::Scrolled)
+            .width(Fill)
+            .height(Fill)
+            .style(move |theme, status| thin_scrollbar(theme, status, p.scrollbar))
+            .into()
     }
 
     fn strip(&self) -> Element<'_, Message> {
         if self.sections.is_empty() {
             return self.empty();
         }
+        let p = *self.theme.palette();
         // Only cards inside the visible window (plus a margin) are built; spacers of the
         // exact same width stand in for the rest, so scrolling and geometry stay identical.
         let step = CARD_W + CARD_GAP;
@@ -386,7 +531,7 @@ impl Lasso {
                 }
                 // The day label sticks to the left edge while its group is scrolled past.
                 let stick = (self.scroll_x + STRIP_PAD - x).clamp(0.0, (width - CARD_W).max(0.0));
-                let label = row![Space::new().width(stick), text(title.as_str()).size(12).font(SEMIBOLD).color(MUTED)];
+                let label = row![Space::new().width(stick), text(title.as_str()).size(12).font(SEMIBOLD).color(p.muted)];
                 groups = groups.push(column![label, cards].spacing(8).width(width));
             }
             x += width + GROUP_GAP;
@@ -403,6 +548,7 @@ impl Lasso {
     }
 
     fn card<'a>(&'a self, index: usize, clip: &'a Clip, width: f32) -> Element<'a, Message> {
+        let p = *self.theme.palette();
         let selected = index == self.selected;
         let (ink, base): (Ink, Option<Element<'a, Message>>) = match clip.kind {
             Kind::Image => match &clip.image {
@@ -423,9 +569,9 @@ impl Lasso {
                         border: rounded(CARD_RADIUS),
                         ..container::Style::default()
                     });
-                    (ON_PHOTO, Some(stack![photo, shade].into()))
+                    (Ink::ON_PHOTO, Some(stack![photo, shade].into()))
                 }
-                None => (ON_DARK, None),
+                None => (card_ink(&p), None),
             },
             Kind::Color => {
                 let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
@@ -433,12 +579,12 @@ impl Lasso {
                 let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) * (a as f32 / 255.0) > 160.0;
                 let fill = container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
                     background: Some(swatch.into()),
-                    border: Border { radius: CARD_RADIUS.into(), width: 1.0, color: LINE },
+                    border: Border { radius: CARD_RADIUS.into(), width: 1.0, color: p.line },
                     ..container::Style::default()
                 });
-                (if light { ON_LIGHT } else { ON_COLOR }, Some(fill.into()))
+                (if light { Ink::ON_LIGHT } else { Ink::ON_COLOR }, Some(fill.into()))
             }
-            _ => (ON_DARK, None),
+            _ => (card_ink(&p), None),
         };
         let code = clip.kind == Kind::Text && looks_like_code(&clip.text);
         let content: Element<'a, Message> = match clip.kind {
@@ -448,8 +594,8 @@ impl Lasso {
                 let first = clip.text.lines().next().unwrap_or("");
                 let dir = first.rsplit_once('/').map_or("", |(d, _)| d);
                 column![
-                    text(truncate(&clip.title(), 40)).size(13).font(SEMIBOLD),
-                    text(truncate(&tilde(dir), 28)).size(11.5).color(MUTED).wrapping(text::Wrapping::None),
+                    text(truncate(&clip.title(), 40)).size(13).font(SEMIBOLD).color(ink.text),
+                    text(truncate(&tilde(dir), 28)).size(11.5).color(ink.muted).wrapping(text::Wrapping::None),
                 ]
                 .spacing(3)
                 .into()
@@ -458,16 +604,16 @@ impl Lasso {
                 let rest = clip.text.split_once("://").map_or(clip.text.as_str(), |(_, r)| r);
                 let (domain, path) = rest.split_once('/').unwrap_or((rest, ""));
                 column![
-                    text(truncate(domain.trim_start_matches("www."), 24)).size(13).font(SEMIBOLD).wrapping(text::Wrapping::None),
-                    text(truncate(&format!("/{path}"), 60)).size(12).color(MUTED),
+                    text(truncate(domain.trim_start_matches("www."), 24)).size(13).font(SEMIBOLD).color(ink.text).wrapping(text::Wrapping::None),
+                    text(truncate(&format!("/{path}"), 60)).size(12).color(ink.muted),
                 ]
                 .spacing(3)
                 .into()
             }
-            Kind::Text if code => text(snippet(&clip.text, 3, 22)).size(11.5).font(Font::MONOSPACE).color(SECONDARY).into(),
-            Kind::Text => text(truncate(&snippet(&clip.text, 3, 120), 70)).size(13).font(MEDIUM).line_height(1.3).color(TEXT).into(),
+            Kind::Text if code => text(snippet(&clip.text, 3, 22)).size(11.5).font(Font::MONOSPACE).color(p.secondary).into(),
+            Kind::Text => text(truncate(&snippet(&clip.text, 3, 120), 70)).size(13).font(MEDIUM).line_height(1.3).color(ink.text).into(),
         };
-        let mut footer = row![self.app_badge(clip.app.as_deref(), 16.0), text(ago(clip.used)).size(11.5).color(ink.muted).wrapping(text::Wrapping::None)]
+        let mut footer = row![self.app_badge(clip.app.as_deref(), 16.0, p), text(ago(clip.used)).size(11.5).color(ink.muted).wrapping(text::Wrapping::None)]
             .spacing(6)
             .align_y(Vertical::Center)
             .height(18)
@@ -480,7 +626,7 @@ impl Lasso {
         }
         let actions = selected.then(|| {
             let pin = if clip.pinned { Icon::StarFill } else { Icon::Star };
-            row![small_circle(pin, Message::Pin(clip.id), ink), small_circle(Icon::Trash, Message::Delete(clip.id), ink)].spacing(6)
+            row![small_circle(pin, Message::Pin(clip.id), ink, p), small_circle(Icon::Trash, Message::Delete(clip.id), ink, p)].spacing(6)
         });
         let body = container(content).width(Fill).height(Fill).clip(true);
         let mut layers = stack![].width(width).height(CARD_H);
@@ -493,17 +639,17 @@ impl Lasso {
                 }
                 layers
             }
-            // Dark cards: a kind badge on top, the actions beside it, content below.
+            // Flat cards: a kind badge on top, the actions beside it, content below.
             None => {
                 let (glyph, tint) = match clip.kind {
-                    Kind::Link => (Icon::Link, BLUE),
-                    Kind::Files => (Icon::File, SECONDARY),
-                    Kind::Image => (Icon::Image, SECONDARY),
-                    _ if code => (Icon::Code, PURPLE),
-                    _ => (Icon::Text, SECONDARY),
+                    Kind::Link => (Icon::Link, p.blue),
+                    Kind::Files => (Icon::File, p.secondary),
+                    Kind::Image => (Icon::Image, p.secondary),
+                    _ if code => (Icon::Code, p.purple),
+                    _ => (Icon::Text, p.secondary),
                 };
-                let badge = container(icons::icon(glyph, 13.0, tint)).center(26).style(|_| container::Style {
-                    background: Some(RAISED_HOVER.into()),
+                let badge = container(icons::icon(glyph, 13.0, tint)).center(26).style(move |_| container::Style {
+                    background: Some(p.raised_hover.into()),
                     border: rounded(13.0),
                     ..container::Style::default()
                 });
@@ -511,8 +657,8 @@ impl Lasso {
                 if let Some(actions) = actions {
                     top = top.push(actions);
                 }
-                layers.push(container(column![top, body, footer].spacing(8).padding(12)).width(Fill).height(Fill).style(|_| container::Style {
-                    background: Some(RAISED.into()),
+                layers.push(container(column![top, body, footer].spacing(8).padding(12)).width(Fill).height(Fill).style(move |_| container::Style {
+                    background: Some(p.raised.into()),
                     border: rounded(CARD_RADIUS),
                     ..container::Style::default()
                 }))
@@ -520,8 +666,8 @@ impl Lasso {
         };
         if selected {
             // The ring sits on top so photos and swatches can't cover it.
-            layers = layers.push(container(Space::new()).width(Fill).height(Fill).style(|_| container::Style {
-                border: Border { radius: CARD_RADIUS.into(), width: 2.5, color: BLUE },
+            layers = layers.push(container(Space::new()).width(Fill).height(Fill).style(move |_| container::Style {
+                border: Border { radius: CARD_RADIUS.into(), width: 2.5, color: p.blue },
                 ..container::Style::default()
             }));
         }
@@ -529,20 +675,21 @@ impl Lasso {
     }
 
     /// The source app's real icon when Lasso knows the app, else its initial.
-    fn app_badge<'a>(&'a self, app: Option<&str>, size: f32) -> Element<'a, Message> {
-        let Some(name) = app else { return icons::icon(Icon::Clipboard, size, MUTED) };
+    fn app_badge<'a>(&'a self, app: Option<&str>, size: f32, p: Palette) -> Element<'a, Message> {
+        let Some(name) = app else { return icons::icon(Icon::Clipboard, size, p.muted) };
         match self.app_icons.get(name) {
             Some(path) => image(image::Handle::from_path(path)).width(size).height(size).into(),
-            None => letter(name, size),
+            None => letter(name, size, p),
         }
     }
 
     fn list(&self) -> Element<'_, Message> {
+        let p = *self.theme.palette();
         let mut list = Column::new().padding([LIST_PAD, 10.0]);
         let mut index = 0;
         for (title, hits) in &self.sections {
             list = list.push(
-                container(text(title.as_str()).size(12).font(SEMIBOLD).color(MUTED))
+                container(text(title.as_str()).size(12).font(SEMIBOLD).color(p.muted))
                     .height(HEADER_H)
                     .padding(Padding { left: 10.0, bottom: 6.0, ..Padding::ZERO })
                     .align_y(Vertical::Bottom),
@@ -552,24 +699,30 @@ impl Lasso {
                 index += 1;
             }
         }
-        scrollable(list).id(LIST_ID).on_scroll(Message::Scrolled).height(Fill).style(thin_scrollbar).into()
+        scrollable(list)
+            .id(LIST_ID)
+            .on_scroll(Message::Scrolled)
+            .height(Fill)
+            .style(move |theme, status| thin_scrollbar(theme, status, p.scrollbar))
+            .into()
     }
 
     fn row<'a>(&'a self, index: usize, hit: &'a Hit) -> Element<'a, Message> {
+        let p = *self.theme.palette();
         let selected = index == self.selected;
         let (icon, title, subtitle) = self.describe(hit);
         let accessory: Element<'a, Message> = if selected {
-            text(format!("{}  ↵", primary_action(self, hit))).size(12).font(MEDIUM).color(MUTED).into()
+            text(format!("{}  ↵", primary_action(self, hit))).size(12).font(MEDIUM).color(p.muted).into()
         } else if index < 9 {
-            text(format!("⌘{}", index + 1)).size(12).font(MEDIUM).color(DIM).into()
+            text(format!("⌘{}", index + 1)).size(12).font(MEDIUM).color(p.dim).into()
         } else {
             Space::new().into()
         };
         let content = row![
             icon,
             column![
-                text(truncate(&title, 70)).size(14).font(MEDIUM).wrapping(text::Wrapping::None),
-                text(truncate(&subtitle, 82)).size(12).color(MUTED).wrapping(text::Wrapping::None),
+                text(truncate(&title, 70)).size(14).font(MEDIUM).color(p.text).wrapping(text::Wrapping::None),
+                text(truncate(&subtitle, 82)).size(12).color(p.muted).wrapping(text::Wrapping::None),
             ]
             .spacing(1)
             .width(Fill),
@@ -579,7 +732,7 @@ impl Lasso {
         .align_y(Vertical::Center)
         .padding([0, 10]);
         let body = container(content).height(ROW_H).width(Fill).align_y(Vertical::Center).clip(true).style(move |_| container::Style {
-            background: selected.then(|| Background::Color(Color::from_rgba8(255, 255, 255, 0.10))),
+            background: selected.then(|| Background::Color(p.row_selected)),
             border: rounded(10.0),
             ..container::Style::default()
         });
@@ -587,33 +740,34 @@ impl Lasso {
     }
 
     fn describe<'a>(&'a self, hit: &'a Hit) -> (Element<'a, Message>, String, String) {
+        let p = *self.theme.palette();
         match hit {
-            Hit::Calc { expr, value } => (tile(Icon::Equals, BLUE), value.clone(), format!("{expr}  ·  ↵ copies the result")),
+            Hit::Calc { expr, value } => (tile(Icon::Equals, p.blue, p), value.clone(), format!("{expr}  ·  ↵ copies the result")),
             Hit::App(i) => {
                 let app = &self.apps[*i];
                 let icon = match &app.icon {
                     Some(path) => image(image::Handle::from_path(path)).width(30).height(30).into(),
-                    None => letter(&app.name, 30.0),
+                    None => letter(&app.name, 30.0, p),
                 };
                 (icon, app.name.clone(), "Application".into())
             }
-            Hit::Command(cmd) => (tile(Icon::Command, ORANGE), command_title(self, *cmd), command_subtitle(self, *cmd)),
+            Hit::Command(cmd) => (tile(Icon::Command, p.orange, p), command_title(self, *cmd), command_subtitle(self, *cmd)),
             Hit::Clip(id) => match self.history.get(*id) {
-                Some(clip) => (self.clip_tile(clip), clip.title(), clip_subtitle(clip)),
-                None => (tile(Icon::Clipboard, MUTED), "Missing".into(), String::new()),
+                Some(clip) => (self.clip_tile(clip, p), clip.title(), clip_subtitle(clip)),
+                None => (tile(Icon::Clipboard, p.muted, p), "Missing".into(), String::new()),
             },
             Hit::File(path) => {
                 let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                (tile(Icon::File, SECONDARY), name, tilde(path.rsplit_once('/').map_or(path, |(dir, _)| dir)))
+                (tile(Icon::File, p.secondary, p), name, tilde(path.rsplit_once('/').map_or(path, |(dir, _)| dir)))
             }
             Hit::Web(query) => {
                 let site = self.config.search_url.split('/').nth(2).unwrap_or("the web").trim_start_matches("www.").to_string();
-                (tile(Icon::Globe, SECONDARY), format!("Search for “{query}”"), site)
+                (tile(Icon::Globe, p.secondary, p), format!("Search for “{query}”"), site)
             }
         }
     }
 
-    fn clip_tile<'a>(&'a self, clip: &Clip) -> Element<'a, Message> {
+    fn clip_tile<'a>(&'a self, clip: &Clip, p: Palette) -> Element<'a, Message> {
         match clip.kind {
             Kind::Image => match &clip.image {
                 Some(key) => image(image::Handle::from_path(self.history.thumb_path(key)))
@@ -622,7 +776,7 @@ impl Lasso {
                     .height(30)
                     .border_radius(8)
                     .into(),
-                None => tile(Icon::Image, SECONDARY),
+                None => tile(Icon::Image, p.secondary, p),
             },
             Kind::Color => {
                 let [r, g, b, a] = clip.color().unwrap_or([0, 0, 0, 255]);
@@ -632,31 +786,32 @@ impl Lasso {
                     .height(30)
                     .style(move |_| container::Style {
                         background: Some(swatch.into()),
-                        border: Border { color: Color::from_rgba8(255, 255, 255, 0.2), width: 1.0, radius: 8.0.into() },
+                        border: Border { color: p.swatch_border, width: 1.0, radius: 8.0.into() },
                         ..container::Style::default()
                     })
                     .into()
             }
-            Kind::Link => tile(Icon::Link, BLUE),
-            Kind::Files => tile(Icon::File, SECONDARY),
-            Kind::Text if looks_like_code(&clip.text) => tile(Icon::Code, PURPLE),
-            Kind::Text => tile(Icon::Text, SECONDARY),
+            Kind::Link => tile(Icon::Link, p.blue, p),
+            Kind::Files => tile(Icon::File, p.secondary, p),
+            Kind::Text if looks_like_code(&clip.text) => tile(Icon::Code, p.purple, p),
+            Kind::Text => tile(Icon::Text, p.secondary, p),
         }
     }
 
     fn footer(&self) -> Element<'_, Message> {
+        let p = *self.theme.palette();
         let left: Element<'_, Message> = match &self.toast {
-            Some((message, _)) => text(message.clone()).size(12).font(MEDIUM).color(GREEN).into(),
+            Some((message, _)) => text(message.clone()).size(12).font(MEDIUM).color(p.green).into(),
             None => {
                 let mut hints = vec![];
                 if let Some(hit) = self.hit(self.selected) {
-                    hints.push(key_hint("↵", primary_action(self, hit)));
+                    hints.push(key_hint("↵", primary_action(self, hit), p));
                     if let Some(alt) = alternate_action(hit) {
-                        hints.push(key_hint("⌘↵", alt));
+                        hints.push(key_hint("⌘↵", alt, p));
                     }
                 }
-                hints.push(key_hint("⇥", "Clipboard"));
-                hints.push(key_hint("esc", "Close"));
+                hints.push(key_hint("⇥", "Clipboard", p));
+                hints.push(key_hint("esc", "Close", p));
                 row(hints).spacing(18).into()
             }
         };
@@ -676,28 +831,28 @@ fn image_title(clip: &Clip) -> String {
     }
 }
 
-fn pill_style(active: bool, status: button::Status) -> button::Style {
+fn pill_style(active: bool, status: button::Status, p: Palette) -> button::Style {
     button::Style {
         background: Some(Background::Color(if active {
-            TEXT
+            p.text
         } else if status == button::Status::Hovered {
-            RAISED_HOVER
+            p.raised_hover
         } else {
-            RAISED
+            p.raised
         })),
-        text_color: if active { Color::BLACK } else { TEXT },
+        text_color: if active { p.on_active } else { p.text },
         border: rounded(17.0),
         ..button::Style::default()
     }
 }
 
 /// A round icon button in the header.
-fn circle<'a>(glyph: Icon, on_press: Message) -> Element<'a, Message> {
-    button(container(icons::icon(glyph, 15.0, SECONDARY)).center(32))
+fn circle<'a>(glyph: Icon, on_press: Message, p: Palette) -> Element<'a, Message> {
+    button(container(icons::icon(glyph, 15.0, p.secondary)).center(32))
         .padding(0)
         .on_press(on_press)
-        .style(|_, status| button::Style {
-            background: Some(Background::Color(if status == button::Status::Hovered { RAISED_HOVER } else { RAISED })),
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered { p.raised_hover } else { p.raised })),
             border: rounded(16.0),
             ..button::Style::default()
         })
@@ -705,13 +860,12 @@ fn circle<'a>(glyph: Icon, on_press: Message) -> Element<'a, Message> {
 }
 
 /// A small round action on the selected card.
-fn small_circle<'a>(glyph: Icon, on_press: Message, ink: Ink) -> Element<'a, Message> {
-    let fill = if ink.chip == RAISED_HOVER { Color::from_rgba8(0x3A, 0x3A, 0x3C, 1.0) } else { Color::from_rgba8(0, 0, 0, 0.5) };
+fn small_circle<'a>(glyph: Icon, on_press: Message, ink: Ink, p: Palette) -> Element<'a, Message> {
     button(container(icons::icon(glyph, 13.0, Color::WHITE)).center(26))
         .padding(0)
         .on_press(on_press)
         .style(move |_, status| button::Style {
-            background: Some(Background::Color(if status == button::Status::Hovered { BLUE } else { fill })),
+            background: Some(Background::Color(if status == button::Status::Hovered { p.blue } else { ink.action })),
             border: rounded(13.0),
             ..button::Style::default()
         })
@@ -726,12 +880,12 @@ fn chip<'a>(label: String, ink: Ink) -> Element<'a, Message> {
         .into()
 }
 
-fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+fn thin_scrollbar(theme: &iced::Theme, status: scrollable::Status, scroller: Color) -> scrollable::Style {
     let mut style = scrollable::default(theme, status);
     for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
         rail.background = None;
         rail.border = Border::default();
-        rail.scroller.background = Background::Color(Color::from_rgba8(255, 255, 255, 0.16));
+        rail.scroller.background = Background::Color(scroller);
         rail.scroller.border = rounded(2.0);
     }
     style
@@ -757,18 +911,18 @@ fn clip_subtitle(clip: &Clip) -> String {
     parts.join("  ·  ")
 }
 
-/// A 30×30 dark tile with an icon.
-fn tile<'a>(glyph: Icon, color: Color) -> Element<'a, Message> {
+/// A 30×30 tile with an icon.
+fn tile<'a>(glyph: Icon, color: Color, p: Palette) -> Element<'a, Message> {
     container(icons::icon(glyph, 16.0, color))
         .center(30)
-        .style(|_| container::Style { background: Some(RAISED_HOVER.into()), border: rounded(8.0), ..container::Style::default() })
+        .style(move |_| container::Style { background: Some(p.raised_hover.into()), border: rounded(8.0), ..container::Style::default() })
         .into()
 }
 
 /// App without an icon: its initial on a tinted tile.
-fn letter<'a>(name: &str, size: f32) -> Element<'a, Message> {
-    const TINTS: [Color; 5] = [GREEN, ORANGE, BLUE, PURPLE, Color::from_rgb8(0xFF, 0xD6, 0x0A)];
-    let tint = TINTS[name.bytes().map(usize::from).sum::<usize>() % TINTS.len()];
+fn letter<'a>(name: &str, size: f32, p: Palette) -> Element<'a, Message> {
+    let tints = [p.green, p.orange, p.blue, p.purple, p.yellow];
+    let tint = tints[name.bytes().map(usize::from).sum::<usize>() % tints.len()];
     let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
     container(text(initial).size(size * 0.55).font(SEMIBOLD).color(tint))
         .center(size)
@@ -776,22 +930,22 @@ fn letter<'a>(name: &str, size: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn key_hint<'a>(key: &'a str, label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+fn key_hint<'a>(key: &'a str, label: impl text::IntoFragment<'a>, p: Palette) -> Element<'a, Message> {
     row![
-        container(text(key).size(11).font(SEMIBOLD).color(SECONDARY)).padding([1, 6]).style(|_| container::Style {
-            background: Some(RAISED_HOVER.into()),
+        container(text(key).size(11).font(SEMIBOLD).color(p.secondary)).padding([1, 6]).style(move |_| container::Style {
+            background: Some(p.raised_hover.into()),
             border: rounded(5.0),
             ..container::Style::default()
         }),
-        text(label).size(12).color(MUTED),
+        text(label).size(12).color(p.muted),
     ]
     .spacing(6)
     .align_y(Vertical::Center)
     .into()
 }
 
-fn divider<'a>() -> Element<'a, Message> {
-    container(Space::new()).width(Fill).height(1).style(|_| container::Style { background: Some(LINE.into()), ..container::Style::default() }).into()
+fn divider<'a>(p: Palette) -> Element<'a, Message> {
+    container(Space::new()).width(Fill).height(1).style(move |_| container::Style { background: Some(p.line.into()), ..container::Style::default() }).into()
 }
 
 fn primary_action(state: &Lasso, hit: &Hit) -> String {
@@ -824,6 +978,8 @@ pub fn command_title(state: &Lasso, cmd: Cmd) -> String {
         Cmd::ClearHistory => "Clear Clipboard History".into(),
         Cmd::LaunchAtLogin if state.at_login => "Turn Off Launch at Login".into(),
         Cmd::LaunchAtLogin => "Launch at Login".into(),
+        Cmd::ToggleTheme if state.theme == Theme::Light => "Switch to Dark Theme".into(),
+        Cmd::ToggleTheme => "Switch to Light Theme".into(),
         Cmd::OpenSettings => "Open Settings".into(),
         Cmd::ReloadSettings => "Reload Settings".into(),
         Cmd::SleepDisplay => "Sleep Display".into(),
@@ -849,6 +1005,7 @@ fn command_subtitle(state: &Lasso, cmd: Cmd) -> String {
         }
         Cmd::ClearHistory => "Pinned items are kept".into(),
         Cmd::LaunchAtLogin => "Start Lasso when you log in".into(),
+        Cmd::ToggleTheme => "Switch the panel between dark and light".into(),
         Cmd::OpenSettings => "Hotkeys, history size and ignored apps (config.toml)".into(),
         Cmd::ReloadSettings => "Apply changes from config.toml".into(),
         Cmd::SleepDisplay => "Turn the screen off now".into(),
@@ -986,13 +1143,15 @@ pub fn seed_demo(history: &mut History) {
 pub struct Tray {
     _icon: tray_icon::TrayIcon,
     pub pause: tray_icon::menu::CheckMenuItem,
+    pub light_theme: tray_icon::menu::CheckMenuItem,
     pub update: tray_icon::menu::MenuItem,
 }
 
 #[cfg(target_os = "macos")]
-pub fn make_tray(config: &crate::config::Config) -> Option<Tray> {
+pub fn make_tray(config: &crate::config::Config, theme: Theme) -> Option<Tray> {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
     let pause = CheckMenuItem::with_id("pause", "Pause Capture", true, false, None);
+    let light_theme = CheckMenuItem::with_id("theme", "Light Theme", true, theme == Theme::Light, None);
     let update = MenuItem::with_id("update", "Check for Updates…", true, None);
     let menu = Menu::new();
     menu.append_items(&[
@@ -1000,6 +1159,7 @@ pub fn make_tray(config: &crate::config::Config) -> Option<Tray> {
         &MenuItem::with_id("clipboard", format!("Clipboard History  {}", pretty_hotkey(&config.clipboard_hotkey)), true, None),
         &PredefinedMenuItem::separator(),
         &pause,
+        &light_theme,
         &MenuItem::with_id("settings", "Settings…", true, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::new(format!("Lasso {}", crate::update::CURRENT), false, None),
@@ -1014,7 +1174,7 @@ pub fn make_tray(config: &crate::config::Config) -> Option<Tray> {
         .build()
         .map_err(|e| eprintln!("lasso: menu bar icon failed: {e}"))
         .ok()?;
-    Some(Tray { _icon: tray, pause, update })
+    Some(Tray { _icon: tray, pause, light_theme, update })
 }
 
 /// A clipboard outline drawn in code, used as a template image in the menu bar.
@@ -1068,6 +1228,20 @@ mod tests {
             Some(crate::platform::Mods { cmd: true, alt: true, ..Default::default() })
         );
         assert_eq!(crate::platform::Mods::parse("cmd+KeyV"), None);
+    }
+
+    #[test]
+    fn theme_toggles_and_round_trips() {
+        assert_eq!(Theme::Dark.toggled(), Theme::Light);
+        assert_eq!(Theme::Light.toggled(), Theme::Dark);
+        assert_ne!(Theme::Dark.palette().shelf, Theme::Light.palette().shelf);
+        assert_ne!(Theme::Dark.palette().text, Theme::Light.palette().text);
+        assert!(Theme::Dark.palette().shelf.relative_luminance() < 0.1);
+        assert!(Theme::Light.palette().shelf.relative_luminance() > 0.8);
+        // ui.json from before themes existed still loads, defaulting to dark.
+        assert_eq!(serde_json::from_str::<Theme>("\"light\"").unwrap(), Theme::Light);
+        assert_eq!(serde_json::from_str::<crate::UiState>("{\"shelf_height\":640}").unwrap().theme, Theme::Dark);
+        assert_eq!(serde_json::to_string(&Theme::Light).unwrap(), "\"light\"");
     }
 
     #[test]
