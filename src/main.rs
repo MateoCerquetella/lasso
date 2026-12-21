@@ -120,7 +120,7 @@ impl Cmd {
             Cmd::TogglePause => "stop start capture privacy",
             Cmd::ClearHistory => "delete wipe erase",
             Cmd::LaunchAtLogin => "startup boot open",
-            Cmd::ToggleTheme => "light dark appearance mode color scheme",
+            Cmd::ToggleTheme => "theme toggle light dark appearance mode color scheme",
             Cmd::OpenSettings => "preferences config hotkey",
             Cmd::ReloadSettings => "preferences config refresh",
             Cmd::SleepDisplay => "screen lock",
